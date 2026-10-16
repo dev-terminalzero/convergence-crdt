@@ -11,9 +11,11 @@ Backend: SQLite with WAL journaling for crash-safe atomic writes.
 from __future__ import annotations
 
 import sqlite3
+import uuid
 from pathlib import Path
 from typing import Self
 
+from src.sync.version_vector import VersionVector
 from src.sync.wire_format import CausalMessage
 
 
@@ -82,6 +84,42 @@ class OpLog:
         """Return the number of unflushed operations."""
         row = self._conn.execute("SELECT COUNT(*) FROM op_log WHERE flushed = 0", ()).fetchone()
         return int(row[0])
+
+    def prune(self, min_ack_vv: VersionVector, grace_ops: int = 1000) -> int:
+        """Delete flushed ops acknowledged by all known peers.
+
+        An op (site_id, counter) is prunable when:
+          1. It is marked flushed.
+          2. min_ack_vv[site_id] >= counter (every peer has seen it).
+          3. It is not among the newest `grace_ops` flushed rows.
+
+        The grace_ops margin protects against mis-tracked ACKs.
+
+        Returns the number of deleted rows.
+        """
+        rows = self._conn.execute(
+            "SELECT seq, site_id, counter FROM op_log WHERE flushed = 1 ORDER BY seq"
+        ).fetchall()
+
+        if grace_ops > 0 and len(rows) <= grace_ops:
+            return 0
+
+        candidates = rows[:-grace_ops] if grace_ops > 0 else rows
+        prunable_seqs: list[int] = []
+        for seq, site_id_str, counter in candidates:
+            if min_ack_vv.get(uuid.UUID(site_id_str)) >= counter:
+                prunable_seqs.append(seq)
+
+        if not prunable_seqs:
+            return 0
+
+        placeholders = ",".join("?" for _ in prunable_seqs)
+        self._conn.execute(
+            f"DELETE FROM op_log WHERE seq IN ({placeholders})",
+            prunable_seqs,
+        )
+        self._conn.commit()
+        return len(prunable_seqs)
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""

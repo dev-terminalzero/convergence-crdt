@@ -1,4 +1,4 @@
-"""Unit tests for the persistent OpLog (WBS 5.1)."""
+"""Unit tests for the persistent OpLog (WBS 5.1 + 5.4a)."""
 
 from __future__ import annotations
 
@@ -15,19 +15,20 @@ from src.sync.version_vector import VersionVector
 from src.sync.wire_format import CausalMessage
 
 SITE_A = uuid.UUID("00000000-0000-0000-0000-000000000001")
+SITE_B = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
 
-def _make_msg(counter: int, char: str = "A") -> CausalMessage:
+def _make_msg(counter: int, char: str = "A", site: uuid.UUID = SITE_A) -> CausalMessage:
     """Helper: build a CausalMessage with the given counter."""
     ctx = VersionVector()
     if counter > 1:
-        ctx.set(SITE_A, counter - 1)
+        ctx.set(site, counter - 1)
     op = InsertOp(
-        op_id=OpId(counter=counter, site_id=SITE_A),
+        op_id=OpId(counter=counter, site_id=site),
         char=char,
-        parent_id=(OpId(counter=counter - 1, site_id=SITE_A) if counter > 1 else None),
+        parent_id=(OpId(counter=counter - 1, site_id=site) if counter > 1 else None),
     )
-    return CausalMessage(op=op, sender_id=SITE_A, causal_context=ctx)
+    return CausalMessage(op=op, sender_id=site, causal_context=ctx)
 
 
 class TestOpLog:
@@ -63,17 +64,14 @@ class TestOpLog:
         """Ops survive close/reopen (crash recovery)."""
         db = tmp_path / "test.db"
 
-        # First session: append 3 ops
         with OpLog(db) as log:
             for i in range(1, 4):
                 log.append(_make_msg(i))
 
-        # Second session: recover
         with OpLog(db) as log:
             pending = log.pending()
             assert len(pending) == 3
             assert [m.op.op_id.counter for m in pending] == [1, 2, 3]
-            # Verify original causal contexts are preserved
             assert pending[0].causal_context.get(SITE_A) == 0
             assert pending[2].causal_context.get(SITE_A) == 2
 
@@ -109,3 +107,91 @@ class TestOpLog:
         log.close()
         with pytest.raises(sqlite3.ProgrammingError):
             log.pending()
+
+
+class TestOpLogPrune:
+    def test_prune_removes_dominated_flushed_ops(self, tmp_path: Path) -> None:
+        """Flushed ops dominated by min_ack_vv are deleted."""
+        with OpLog(tmp_path / "test.db") as log:
+            msgs = [_make_msg(i) for i in range(1, 6)]
+            for m in msgs:
+                log.append(m)
+            log.mark_flushed(msgs)
+
+            ack_vv = VersionVector()
+            ack_vv.set(SITE_A, 5)
+
+            pruned = log.prune(ack_vv, grace_ops=0)
+            assert pruned == 5
+            assert log.pending_count() == 0
+
+    def test_prune_respects_grace_ops(self, tmp_path: Path) -> None:
+        """Newest grace_ops flushed rows are never pruned."""
+        with OpLog(tmp_path / "test.db") as log:
+            msgs = [_make_msg(i) for i in range(1, 6)]
+            for m in msgs:
+                log.append(m)
+            log.mark_flushed(msgs)
+
+            ack_vv = VersionVector()
+            ack_vv.set(SITE_A, 5)
+
+            pruned = log.prune(ack_vv, grace_ops=2)
+            assert pruned == 3  # 5 total - 2 grace = 3 pruned
+
+    def test_prune_skips_unflushed_ops(self, tmp_path: Path) -> None:
+        """Unflushed ops are never pruned regardless of VV."""
+        with OpLog(tmp_path / "test.db") as log:
+            for i in range(1, 4):
+                log.append(_make_msg(i))
+
+            ack_vv = VersionVector()
+            ack_vv.set(SITE_A, 10)
+
+            pruned = log.prune(ack_vv, grace_ops=0)
+            assert pruned == 0
+            assert log.pending_count() == 3
+
+    def test_prune_skips_non_dominated_ops(self, tmp_path: Path) -> None:
+        """Ops not yet acknowledged by all peers are preserved."""
+        with OpLog(tmp_path / "test.db") as log:
+            msgs = [_make_msg(i) for i in range(1, 4)]
+            for m in msgs:
+                log.append(m)
+            log.mark_flushed(msgs)
+
+            ack_vv = VersionVector()
+            ack_vv.set(SITE_A, 2)  # Only acked up to counter 2
+
+            pruned = log.prune(ack_vv, grace_ops=0)
+            assert pruned == 2  # Counters 1 and 2 pruned, 3 preserved
+
+    def test_prune_multi_site(self, tmp_path: Path) -> None:
+        """Prune correctly handles ops from multiple sites."""
+        with OpLog(tmp_path / "test.db") as log:
+            a_msgs = [_make_msg(i, site=SITE_A) for i in range(1, 3)]
+            b_msgs = [_make_msg(i, site=SITE_B) for i in range(1, 3)]
+            for m in a_msgs + b_msgs:
+                log.append(m)
+            log.mark_flushed(a_msgs + b_msgs)
+
+            ack_vv = VersionVector()
+            ack_vv.set(SITE_A, 2)  # All of A acked
+            ack_vv.set(SITE_B, 1)  # Only B:1 acked
+
+            pruned = log.prune(ack_vv, grace_ops=0)
+            assert pruned == 3  # A:1, A:2, B:1 pruned; B:2 preserved
+
+    def test_prune_noop_when_under_grace(self, tmp_path: Path) -> None:
+        """No pruning when total flushed rows <= grace_ops."""
+        with OpLog(tmp_path / "test.db") as log:
+            msgs = [_make_msg(i) for i in range(1, 3)]
+            for m in msgs:
+                log.append(m)
+            log.mark_flushed(msgs)
+
+            ack_vv = VersionVector()
+            ack_vv.set(SITE_A, 10)
+
+            pruned = log.prune(ack_vv, grace_ops=100)
+            assert pruned == 0
