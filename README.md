@@ -1,119 +1,105 @@
-# Convergence CRDT
+# convergence-crdt
 
-An op-based (CmRDT) collaborative text editor built on the Replicated
-Growable Array algorithm. Designed for offline-first workflows with causal
-delivery guarantees and provable convergence.
+Op-based CRDT (RGA) for collaborative text editing. Causal ordering,
+out-of-order delivery, fuzz-tested convergence. Zero runtime dependencies.
 
-## What It Does
+## Problem
 
-Convergence implements a conflict-free replicated data type for plain text
-editing. Multiple users can edit the same document concurrently, go offline,
-and merge their changes later -- without conflicts, without a central server,
-and without data loss.
+Collaborative text editing requires resolving concurrent edits across
+replicas that may be offline, partitioned, or receiving operations in
+different orders. The two established approaches are Operational
+Transformation (OT) and Conflict-free Replicated Data Types (CRDTs).
 
-The core guarantees:
+OT requires a central server to serialize and transform operations.
+This creates a single point of failure and precludes offline editing.
 
-- **Commutativity**: Concurrent operations commute regardless of delivery order.
-- **Causal consistency**: Operations are buffered until their causal
-  dependencies are met.
-- **Idempotency**: Duplicate deliveries are silently absorbed.
-- **Convergence**: Any two replicas that have received the same set of
-  operations will have identical state.
+CRDTs eliminate the server requirement by making operations commute
+by construction. The cost is metadata overhead and algorithmic
+complexity in the merge logic.
+
+This library implements RGA (Replicated Growable Array), an op-based
+CRDT (CmRDT) designed for sequence data. It provides the convergence
+guarantee: any two replicas that have received the same set of
+operations will have identical document state, regardless of the
+order in which those operations were delivered.
 
 ## Architecture
 
-```
-Document (per-site)
-  +-- LamportClock          # Logical timestamp generation
-  +-- RGAEngine             # Core CRDT state machine
-  |     +-- Node list       # Ordered sequence of RGANode
-  |     +-- Pending inserts # Out-of-order buffering
-  |     +-- Pending deletes # Tombstone deferral
-  +-- CausalDeliveryBuffer  # Reorders ops to respect causality
-  +-- VersionVector         # Tracks per-site operation counts
-  +-- OpLog (SQLite WAL)    # Durable append-only operation log
-  +-- OfflineManager        # Connection state + reconnection replay
-```
+An edit flows through the system in four stages:
+
+    Local keystroke
+      --> RGAEngine.insert(position, char)
+        --> generates InsertOp with Lamport timestamp + causal context
+          --> applied to local node list immediately
+          --> serialized to CausalMessage
+            --> delivered to remote sites (transport not included)
+
+    Remote operation arrives
+      --> CausalDeliveryBuffer checks causal context
+        --> if deliverable: RGAEngine.apply_remote(op)
+        --> if not: buffered until dependencies arrive
+
+    Out-of-order inserts
+      --> parent node not yet in local state
+        --> buffered in _pending_inserts
+        --> drained when parent arrives (cascade)
+
+Each site maintains: a Lamport clock for total ordering with
+deterministic tiebreak, a version vector for causal tracking, and
+an append-only op log (SQLite WAL) for crash recovery.
+
+## Trade-offs and Limitations
+
+These are deliberate, not oversights:
+
+- O(n) insert traversal. Each insert walks the node list to find its
+  parent. Acceptable for documents under ~10,000 characters. Not
+  acceptable for large documents without a skip-list or tree index.
+
+- Unbounded causal buffer. Operations with unmet causal dependencies
+  accumulate in memory. A site that falls far behind will consume
+  unbounded memory. No eviction or backpressure mechanism exists.
+
+- No tombstone garbage collection. Deleted characters are marked but
+  never removed. The node list grows monotonically. This is correct
+  but means memory usage is proportional to total edits, not current
+  document size.
+
+- No transport layer. This is a CRDT engine, not a networking library.
+  No WebSocket, gRPC, or HTTP. You deliver CausalMessage objects to
+  remote sites yourself.
+
+- No UI or cursor management. No text editor is included. This library
+  operates on character-level insert and delete operations.
+
+- No state persistence beyond the op log. The document state is
+  reconstructed by replaying the op log on startup. For large
+  documents, a checkpoint/snapshot mechanism would be needed.
 
 ## Quick Start
 
-```bash
-git clone <repo-url>
-cd convergence-crdt
-python -m venv .venv
-source .venv/bin/activate  # Linux/macOS
-# .venv\Scripts\Activate.ps1  # Windows
-pip install -e ".[dev]"
-pytest
-```
+    git clone https://github.com/earljohn-spec/convergence-crdt.git
+    cd convergence-crdt
+    python -m venv .venv
+    .\.venv\Scripts\Activate.ps1
+    pip install -e ".[dev]"
+    pytest
+
+66 tests, zero runtime dependencies. No GPU, no API keys, no network.
+
+## Layout
+
+    src/
+      core/           RGA engine, operations, Lamport clock
+      model/          Document API
+      sync/           Version vectors, causal buffer, op log, wire format
+    tests/            66 tests across 7 modules
+    docs/adr/         Architecture Decision Records
 
 ## Development
 
-All quality checks run through a single entry point:
-
-```powershell
-.\run.ps1 check    # lint + format + typecheck + test
-.\run.ps1 format   # auto-format with ruff
-```
-
-The quality gate enforces:
-
-- Ruff linter (all rules)
-- Ruff formatter (black-compatible)
-- mypy strict mode
-- pytest with coverage
-
-## Project Structure
-
-```
-src/
-  core/
-    identifier.py      # OpId, LamportClock
-    operations.py      # InsertOp, DeleteOp
-    rga_node.py        # RGANode (frozen dataclass)
-    rga_engine.py      # RGA state machine
-  model/
-    document.py        # High-level Document API
-  sync/
-    version_vector.py  # Version vector for causal tracking
-    wire_format.py     # JSON serialization for CausalMessage
-    causal_buffer.py   # Causal delivery reordering
-    op_log.py          # SQLite-backed persistent log
-    offline_manager.py # Offline/online state machine
-tests/
-  test_config.py       # Configuration tests
-  test_crdt_core.py    # RGA commutativity, dedup, tombstone
-  test_document.py     # Document API, serialization
-  test_fuzz.py         # Randomized convergence proofs
-  test_sync.py         # Version vectors, wire format, causal buffer
-  test_op_log.py       # Persistence, pruning
-  test_offline_manager.py  # Offline/reconnect lifecycle
-docs/
-  adr/                 # Architecture Decision Records
-```
-
-## Test Coverage
-
-66 tests across 7 test modules. Zero runtime dependencies.
-
-| Category | Tests | What It Proves |
-|---|---|---|
-| CRDT Core | 11 | Commutativity, deduplication, tombstone invariants |
-| Document Model | 10 | Position API, cursor tracking, serialization roundtrip |
-| Sync Protocol | 16 | Causal ordering, wire format, version vector algebra |
-| Persistence | 13 | OpLog durability, crash recovery, ACK-based pruning |
-| Offline | 7 | VV advancement, reconnection replay |
-| Fuzz | 6 | Randomized convergence (3 sites, 100+ ops, 5 orderings) |
-| Config | 3 | Immutability guarantees |
-
-## Design Decisions
-
-See [docs/adr/](docs/adr/) for Architecture Decision Records covering:
-
-- RGA algorithm selection
-- Op-based (CmRDT) vs state-based (CvRDT) tradeoffs
-- Causal context convention
-- Out-of-order insert buffering strategy
+    .\run.ps1 format    # ruff format
+    .\run.ps1 check     # ruff + mypy + pytest
 
 ## License
 
