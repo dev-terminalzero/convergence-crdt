@@ -62,7 +62,6 @@ class RGAEngine:
 
         if isinstance(op, InsertOp):
             if op.parent_id is not None and op.parent_id not in self._node_index:
-                # Parent not yet present — buffer for out-of-order delivery
                 logger.debug(
                     "Buffering insert %s (parent %s not yet present)",
                     op.op_id,
@@ -102,18 +101,14 @@ class RGAEngine:
 
         Precondition: op.parent_id is None or present in _node_index.
         """
-        # Determine starting index based on parent node
         if op.parent_id is None:
             insert_pos = 0
         else:
             parent_pos = self._node_index.get(op.parent_id)
             if parent_pos is None:
-                raise RuntimeError(
-                    f"Parent {op.parent_id} not found for op {op.op_id} — should have been buffered"
-                )
+                raise RuntimeError(f"Parent {op.parent_id} not found for op {op.op_id}")
             insert_pos = parent_pos + 1
 
-        # Canonical RGA traversal: skip higher-priority siblings AND subtrees
         skipped_parents: set[OpId] = set()
         while insert_pos < len(self._nodes):
             curr = self._nodes[insert_pos]
@@ -130,16 +125,14 @@ class RGAEngine:
             else:
                 break
 
-        # Create and insert node
         new_node = RGANode(
             op_id=op.op_id,
             char=op.char,
             parent_id=op.parent_id,
         )
         self._nodes.insert(insert_pos, new_node)
-        self._rebuild_index()
+        self._shift_index(insert_pos)
 
-        # Check if an out-of-order delete arrived before this insert
         if op.op_id in self._pending_deletes:
             self._pending_deletes.discard(op.op_id)
             idx = self._node_index[op.op_id]
@@ -155,9 +148,49 @@ class RGAEngine:
             if not target_node.is_tombstone:
                 self._nodes[target_pos] = target_node.with_tombstone()
         else:
-            # Buffer delete for out-of-order delivery
             self._pending_deletes.add(op.target_id)
 
+    def _shift_index(self, from_pos: int) -> None:
+        """Increment all index entries >= from_pos by 1, then add new entry.
+
+        O(n) in number of nodes but avoids full dict reconstruction.
+        The new node at from_pos is added by the caller after list.insert().
+        """
+        for op_id, idx in self._node_index.items():
+            if idx >= from_pos:
+                self._node_index[op_id] = idx + 1
+        self._node_index[self._nodes[from_pos].op_id] = from_pos
+
     def _rebuild_index(self) -> None:
-        """Rebuild op_id -> index lookup."""
+        """Rebuild op_id -> index lookup from scratch (for bulk loads)."""
         self._node_index = {node.op_id: idx for idx, node in enumerate(self._nodes)}
+
+    def gc_tombstones(self, min_vv: dict[str, int]) -> int:
+        """Remove tombstoned nodes acknowledged by all known sites.
+
+        A tombstone is safe to remove when every site in min_vv has
+        a counter >= the tombstone's op_id counter, meaning all sites
+        have observed the delete.
+
+        Args:
+            min_vv: Minimum version vector across all known peers.
+                Keys are str(site_id), values are counters.
+
+        Returns:
+            Number of tombstones removed.
+        """
+        removable: set[OpId] = set()
+        for node in self._nodes:
+            if not node.is_tombstone:
+                continue
+            site_key = str(node.op_id.site_id)
+            if site_key in min_vv and min_vv[site_key] >= node.op_id.counter:
+                removable.add(node.op_id)
+        if not removable:
+            return 0
+        self._nodes = [n for n in self._nodes if n.op_id not in removable]
+        self._rebuild_index()
+        for op_id in removable:
+            self._applied_ops.discard(op_id)
+        logger.debug("removed %d acknowledged tombstones", len(removable))
+        return len(removable)

@@ -61,7 +61,7 @@ These are deliberate, not oversights:
   a convergence gap that requires a full state sync to repair.
   Sites that fall far behind should re-sync from a snapshot.
 
-- No tombstone garbage collection. Deleted characters are marked but
+- Tombstone GC is opt-in via gc_tombstones(min_vv). Caller provides the minimum version vector across all known peers; tombstones acknowledged by every site are pruned. No background thread, no automatic scheduling.
   never removed. The node list grows monotonically. This is correct
   but means memory usage is proportional to total edits, not current
   document size.

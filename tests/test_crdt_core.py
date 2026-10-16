@@ -188,3 +188,47 @@ class TestRGASubtreeSkipping:
 
         assert e1.get_text() == e2.get_text() == e3.get_text()
         assert e1.get_text() == "XWwYy"
+
+
+class TestRGAGarbageCollection:
+    """Tests for opt-in tombstone garbage collection."""
+
+    def test_gc_removes_acknowledged_tombstones(self) -> None:
+        engine = RGAEngine()
+        a = OpId(counter=1, site_id=SITE_A)
+        engine.apply(InsertOp(op_id=a, char="a", parent_id=None))
+        engine.apply(DeleteOp(op_id=OpId(counter=2, site_id=SITE_A), target_id=a))
+        removed = engine.gc_tombstones({str(SITE_A): 10})
+        assert removed == 1
+
+    def test_gc_preserves_uncovered_tombstones(self) -> None:
+        engine = RGAEngine()
+        a = OpId(counter=1, site_id=SITE_A)
+        engine.apply(InsertOp(op_id=a, char="a", parent_id=None))
+        engine.apply(DeleteOp(op_id=OpId(counter=2, site_id=SITE_A), target_id=a))
+        removed = engine.gc_tombstones({str(SITE_B): 10})
+        assert removed == 0
+
+    def test_gc_preserves_live_nodes(self) -> None:
+        engine = RGAEngine()
+        engine.apply(InsertOp(op_id=OpId(counter=1, site_id=SITE_A), char="a", parent_id=None))
+        engine.apply(InsertOp(op_id=OpId(counter=2, site_id=SITE_A), char="b", parent_id=None))
+        before = len(engine._nodes)
+        removed = engine.gc_tombstones({str(SITE_A): 10})
+        assert removed == 0
+        assert len(engine._nodes) == before
+
+    def test_gc_noop_when_empty(self) -> None:
+        engine = RGAEngine()
+        assert engine.gc_tombstones({str(SITE_A): 10}) == 0
+
+    def test_gc_partial_coverage(self) -> None:
+        engine = RGAEngine()
+        a = OpId(counter=1, site_id=SITE_A)
+        b = OpId(counter=1, site_id=SITE_B)
+        engine.apply(InsertOp(op_id=a, char="a", parent_id=None))
+        engine.apply(InsertOp(op_id=b, char="b", parent_id=None))
+        engine.apply(DeleteOp(op_id=OpId(counter=2, site_id=SITE_A), target_id=a))
+        engine.apply(DeleteOp(op_id=OpId(counter=2, site_id=SITE_B), target_id=b))
+        removed = engine.gc_tombstones({str(SITE_A): 5})
+        assert removed == 1
