@@ -1,0 +1,88 @@
+"""Persistent local operation log for offline durability.
+
+Stores serialized CausalMessages so that:
+  - Ops created while disconnected survive process restart.
+  - Replay uses the ORIGINAL causal context, not a recomputed one.
+  - Duplicate insertion is impossible (UNIQUE on site_id + counter).
+
+Backend: SQLite with WAL journaling for crash-safe atomic writes.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Self
+
+from src.sync.wire_format import CausalMessage
+
+
+class OpLog:
+    """Append-only SQLite-backed log of locally generated operations."""
+
+    _SCHEMA = """
+        CREATE TABLE IF NOT EXISTS op_log (
+            site_id   TEXT    NOT NULL,
+            counter   INTEGER NOT NULL,
+            payload   TEXT    NOT NULL,
+            flushed   INTEGER NOT NULL DEFAULT 0,
+            seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+            UNIQUE(site_id, counter)
+        );
+        CREATE INDEX IF NOT EXISTS idx_flushed ON op_log(flushed, seq);
+    """
+
+    def __init__(self, db_path: str | Path) -> None:
+        self._conn = sqlite3.connect(str(db_path))
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.executescript(self._SCHEMA)
+        self._conn.commit()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    def append(self, msg: CausalMessage) -> bool:
+        """Persist an op. Returns False if already present (idempotent)."""
+        try:
+            self._conn.execute(
+                "INSERT INTO op_log (site_id, counter, payload) VALUES (?, ?, ?)",
+                (str(msg.op.op_id.site_id), msg.op.op_id.counter, msg.to_json()),
+            )
+        except sqlite3.IntegrityError:
+            return False
+        self._conn.commit()
+        return True
+
+    def pending(self, limit: int | None = None) -> list[CausalMessage]:
+        """Unflushed ops in creation order (seq preserves causal order)."""
+        if limit is not None:
+            rows = self._conn.execute(
+                "SELECT payload FROM op_log WHERE flushed = 0 ORDER BY seq LIMIT ?",
+                (limit,),
+            )
+        else:
+            rows = self._conn.execute(
+                "SELECT payload FROM op_log WHERE flushed = 0 ORDER BY seq", ()
+            )
+        return [CausalMessage.from_json(r[0]) for r in rows]
+
+    def mark_flushed(self, ops: list[CausalMessage]) -> None:
+        """Mark ops delivered to at least one peer. Does NOT delete them."""
+        self._conn.executemany(
+            "UPDATE op_log SET flushed = 1 WHERE site_id = ? AND counter = ?",
+            [(str(m.op.op_id.site_id), m.op.op_id.counter) for m in ops],
+        )
+        self._conn.commit()
+
+    def pending_count(self) -> int:
+        """Return the number of unflushed operations."""
+        row = self._conn.execute("SELECT COUNT(*) FROM op_log WHERE flushed = 0", ()).fetchone()
+        return int(row[0])
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection."""
+        self._conn.close()
