@@ -73,9 +73,9 @@ These are deliberate, not oversights:
 - No UI or cursor management. No text editor is included. This library
   operates on character-level insert and delete operations.
 
-- No state persistence beyond the op log. The document state is
-  reconstructed by replaying the op log on startup. For large
-  documents, a checkpoint/snapshot mechanism would be needed.
+- State persistence via checkpoint + op log. OpLog.save_checkpoint()
+  stores a serialized document snapshot. On startup, load the
+  checkpoint and replay only ops created after it.
 
 ## Quick Start
 
