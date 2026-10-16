@@ -56,9 +56,10 @@ These are deliberate, not oversights:
   both linear in document size. Acceptable for documents under
   ~10,000 characters. A tree-based index would be needed beyond that.
 
-- Unbounded causal buffer. Operations with unmet causal dependencies
-  accumulate in memory. A site that falls far behind will consume
-  unbounded memory. No eviction or backpressure mechanism exists.
+- Causal buffer eviction drops oldest messages when the buffer
+  exceeds 10,000 entries (configurable). A dropped message creates
+  a convergence gap that requires a full state sync to repair.
+  Sites that fall far behind should re-sync from a snapshot.
 
 - No tombstone garbage collection. Deleted characters are marked but
   never removed. The node list grows monotonically. This is correct
