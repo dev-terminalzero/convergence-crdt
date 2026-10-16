@@ -65,9 +65,9 @@ These are deliberate, not oversights:
   but means memory usage is proportional to total edits, not current
   document size.
 
-- No transport layer. This is a CRDT engine, not a networking library.
-  No WebSocket, gRPC, or HTTP. You deliver CausalMessage objects to
-  remote sites yourself.
+- Transport is optional. A WebSocket relay and client ship in
+  src/transport/ under the [net] extra (pip install -e .[net]).
+  The core library has zero runtime dependencies.
 
 - No UI or cursor management. No text editor is included. This library
   operates on character-level insert and delete operations.
