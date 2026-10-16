@@ -195,3 +195,44 @@ class TestOpLogPrune:
 
             pruned = log.prune(ack_vv, grace_ops=100)
             assert pruned == 0
+
+
+class TestCheckpoint:
+    """Tests for document state checkpointing."""
+
+    def test_save_and_load_checkpoint(self, tmp_path: Path) -> None:
+        """Checkpoint survives save/load roundtrip."""
+        from src.sync.op_log import OpLog
+
+        db = tmp_path / "test.db"
+        with OpLog(db) as log:
+            assert log.load_checkpoint() is None
+            log.save_checkpoint('{"text": "hello"}')
+            assert log.load_checkpoint() == '{"text": "hello"}'
+
+    def test_checkpoint_overwrites(self, tmp_path: Path) -> None:
+        """Second save replaces the first."""
+        from src.sync.op_log import OpLog
+
+        db = tmp_path / "test.db"
+        with OpLog(db) as log:
+            log.save_checkpoint("v1")
+            log.save_checkpoint("v2")
+            assert log.load_checkpoint() == "v2"
+
+    def test_checkpoint_with_document(self, tmp_path: Path) -> None:
+        """Full document serialize -> checkpoint -> deserialize roundtrip."""
+        from src.model.document import Document
+        from src.sync.op_log import OpLog
+
+        doc = Document()
+        doc.insert_at(0, "h")
+        doc.insert_at(1, "i")
+
+        db = tmp_path / "test.db"
+        with OpLog(db) as log:
+            log.save_checkpoint(doc.serialize())
+
+        with OpLog(db) as log2:
+            restored = Document.deserialize(log2.load_checkpoint())
+            assert restored.get_text() == "hi"

@@ -32,6 +32,11 @@ class OpLog:
             UNIQUE(site_id, counter)
         );
         CREATE INDEX IF NOT EXISTS idx_flushed ON op_log(flushed, seq);
+        CREATE TABLE IF NOT EXISTS checkpoint (
+            id      INTEGER PRIMARY KEY CHECK (id = 1),
+            payload TEXT NOT NULL,
+            saved_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
     """
 
     def __init__(self, db_path: str | Path) -> None:
@@ -124,3 +129,18 @@ class OpLog:
     def close(self) -> None:
         """Close the underlying SQLite connection."""
         self._conn.close()
+
+    def save_checkpoint(self, state_json: str) -> None:
+        """Save a document snapshot. Replaces any previous checkpoint."""
+        self._conn.execute(
+            "INSERT INTO checkpoint (id, payload) VALUES (1, ?) "
+            "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, "
+            "saved_at = datetime('now')",
+            (state_json,),
+        )
+        self._conn.commit()
+
+    def load_checkpoint(self) -> str | None:
+        """Load the most recent document snapshot, or None if empty."""
+        row = self._conn.execute("SELECT payload FROM checkpoint WHERE id = 1", ()).fetchone()
+        return row[0] if row else None
