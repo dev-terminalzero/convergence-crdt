@@ -52,9 +52,9 @@ an append-only op log (SQLite WAL) for crash recovery.
 
 These are deliberate, not oversights:
 
-- O(n) insert traversal. Each insert walks the node list to find its
-  parent. Acceptable for documents under ~10,000 characters. Not
-  acceptable for large documents without a skip-list or tree index.
+- O(n) insert cost. The RGA sibling traversal and index shift are
+  both linear in document size. Acceptable for documents under
+  ~10,000 characters. A tree-based index would be needed beyond that.
 
 - Unbounded causal buffer. Operations with unmet causal dependencies
   accumulate in memory. A site that falls far behind will consume
