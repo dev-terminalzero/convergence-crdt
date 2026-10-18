@@ -15,6 +15,12 @@ class InsertOp:
     char: str
     parent_id: OpId | None
 
+    def __post_init__(self) -> None:
+        if len(self.char) != 1:
+            raise ValueError(f"char must be exactly 1 character, got {len(self.char)}")
+        if self.op_id.counter < 0:
+            raise ValueError(f"counter must be non-negative, got {self.op_id.counter}")
+
 
 @dataclass(frozen=True)
 class DeleteOp:
@@ -22,6 +28,10 @@ class DeleteOp:
 
     op_id: OpId
     target_id: OpId
+
+    def __post_init__(self) -> None:
+        if self.op_id.counter < 0:
+            raise ValueError(f"counter must be non-negative, got {self.op_id.counter}")
 
 
 CRDTOp = InsertOp | DeleteOp
