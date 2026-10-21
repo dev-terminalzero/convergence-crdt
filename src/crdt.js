@@ -1,6 +1,5 @@
 /**
- * Convergence CRDT Core Engine
- * Implements Vector Clocks, LWW-Registers, PN-Counters, and LWW-Element-Sets.
+ * Convergence CRDT Core Engine with Peer-to-Peer Network Sync Protocol
  */
 
 class VectorClock {
@@ -15,7 +14,7 @@ class VectorClock {
 
     merge(otherClock) {
         const merged = { ...this.clock };
-        for (const [node, time] of Object.entries(otherClock.clock)) {
+        for (const [node, time] of Object.entries(otherClock.clock || {})) {
             merged[node] = Math.max(merged[node] || 0, time);
         }
         this.clock = merged;
@@ -26,7 +25,7 @@ class VectorClock {
         let greater = false;
         let lesser = false;
 
-        const allNodes = new Set([...Object.keys(this.clock), ...Object.keys(otherClock.clock)]);
+        const allNodes = new Set([...Object.keys(this.clock), ...Object.keys(otherClock.clock || {})]);
         for (const node of allNodes) {
             const v1 = this.clock[node] || 0;
             const v2 = otherClock.clock[node] || 0;
@@ -65,8 +64,8 @@ class LWWRegister {
 
 class PNCounter {
     constructor() {
-        this.p = {}; // Increment counter map
-        this.n = {}; // Decrement counter map
+        this.p = {};
+        this.n = {};
     }
 
     increment(nodeId, amount = 1) {
@@ -84,10 +83,10 @@ class PNCounter {
     }
 
     merge(other) {
-        for (const [node, val] of Object.entries(other.p)) {
+        for (const [node, val] of Object.entries(other.p || {})) {
             this.p[node] = Math.max(this.p[node] || 0, val);
         }
-        for (const [node, val] of Object.entries(other.n)) {
+        for (const [node, val] of Object.entries(other.n || {})) {
             this.n[node] = Math.max(this.n[node] || 0, val);
         }
         return this;
@@ -96,8 +95,8 @@ class PNCounter {
 
 class LWWSet {
     constructor() {
-        this.addSet = new Map();    // element -> timestamp
-        this.removeSet = new Map(); // element -> timestamp
+        this.addSet = new Map();
+        this.removeSet = new Map();
     }
 
     add(element, timestamp) {
@@ -142,9 +141,85 @@ class LWWSet {
     }
 }
 
+class SyncPeer {
+    constructor(nodeId) {
+        this.nodeId = nodeId;
+        this.clock = new VectorClock();
+        this.lwwSet = new LWWSet();
+        this.pnCounter = new PNCounter();
+        this.connected = true;
+        this.inbox = [];
+    }
+
+    addItem(element, timestamp) {
+        this.clock.increment(this.nodeId);
+        this.lwwSet.add(element, timestamp);
+    }
+
+    removeItem(element, timestamp) {
+        this.clock.increment(this.nodeId);
+        this.lwwSet.remove(element, timestamp);
+    }
+
+    incrementCounter(amount = 1) {
+        this.clock.increment(this.nodeId);
+        this.pnCounter.increment(this.nodeId, amount);
+    }
+
+    getSyncState() {
+        return {
+            nodeId: this.nodeId,
+            clock: this.clock.clock,
+            lwwAddSet: Array.from(this.lwwSet.addSet.entries()),
+            lwwRemoveSet: Array.from(this.lwwSet.removeSet.entries()),
+            pCounter: { ...this.pnCounter.p },
+            nCounter: { ...this.pnCounter.n }
+        };
+    }
+
+    receiveState(state) {
+        if (!this.connected) {
+            this.inbox.push(state);
+            return false;
+        }
+        this.mergeState(state);
+        return true;
+    }
+
+    mergeState(state) {
+        this.clock.merge(new VectorClock(state.clock));
+        for (const [element, ts] of state.lwwAddSet) {
+            this.lwwSet.add(element, ts);
+        }
+        for (const [element, ts] of state.lwwRemoveSet) {
+            this.lwwSet.remove(element, ts);
+        }
+        const otherPNC = new PNCounter();
+        otherPNC.p = state.pCounter;
+        otherPNC.n = state.nCounter;
+        this.pnCounter.merge(otherPNC);
+    }
+
+    reconnectAndFlush() {
+        this.connected = true;
+        while (this.inbox.length > 0) {
+            const pendingState = this.inbox.shift();
+            this.mergeState(pendingState);
+        }
+    }
+
+    syncWith(otherPeer) {
+        const stateA = this.getSyncState();
+        const stateB = otherPeer.getSyncState();
+        this.receiveState(stateB);
+        otherPeer.receiveState(stateA);
+    }
+}
+
 module.exports = {
     VectorClock,
     LWWRegister,
     PNCounter,
-    LWWSet
+    LWWSet,
+    SyncPeer
 };

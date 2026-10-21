@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { VectorClock, LWWRegister, PNCounter, LWWSet } = require('../src/crdt.js');
+const { VectorClock, LWWRegister, PNCounter, LWWSet, SyncPeer } = require('../src/crdt.js');
 
 test('VectorClock - Initialization', () => {
     const vc = new VectorClock();
@@ -50,7 +50,7 @@ test('LWWRegister - Ignore Stale Timestamp Update', () => {
 
 test('LWWRegister - Tie-breaker using Node ID', () => {
     const reg = new LWWRegister('v1', 100, 'nodeA');
-    reg.set('v2', 100, 'nodeB'); // nodeB > nodeA
+    reg.set('v2', 100, 'nodeB');
     assert.strictEqual(reg.value, 'v2');
 });
 
@@ -162,4 +162,79 @@ test('Module Interface Contract Verification', () => {
     assert.ok(crdtModule.LWWRegister);
     assert.ok(crdtModule.PNCounter);
     assert.ok(crdtModule.LWWSet);
+    assert.ok(crdtModule.SyncPeer);
+});
+
+test('SyncPeer - Initialization & Local State', () => {
+    const peer = new SyncPeer('peerA');
+    peer.addItem('doc1', 100);
+    peer.incrementCounter(5);
+    assert.strictEqual(peer.nodeId, 'peerA');
+    assert.deepStrictEqual(peer.lwwSet.read(), ['doc1']);
+    assert.strictEqual(peer.pnCounter.value(), 5);
+});
+
+test('SyncPeer - Bi-directional Peer Synchronization', () => {
+    const peerA = new SyncPeer('peerA');
+    const peerB = new SyncPeer('peerB');
+
+    peerA.addItem('docA', 100);
+    peerB.addItem('docB', 105);
+
+    peerA.syncWith(peerB);
+
+    assert.deepStrictEqual(peerA.lwwSet.read().sort(), ['docA', 'docB']);
+    assert.deepStrictEqual(peerB.lwwSet.read().sort(), ['docA', 'docB']);
+});
+
+test('SyncPeer - Network Partition Simulation & Inbox Queuing', () => {
+    const peerA = new SyncPeer('peerA');
+    const peerB = new SyncPeer('peerB');
+
+    peerB.connected = false; // Simulate offline network partition
+    peerA.addItem('docA', 100);
+
+    peerA.syncWith(peerB);
+
+    assert.strictEqual(peerB.lwwSet.read().length, 0); // Peer B still offline
+    assert.strictEqual(peerB.inbox.length, 1);          // Message queued
+
+    peerB.reconnectAndFlush();                          // Reconnect and reconcile
+    assert.deepStrictEqual(peerB.lwwSet.read(), ['docA']);
+});
+
+test('SyncPeer - Multi-Peer Cluster Convergence', () => {
+    const peerA = new SyncPeer('peerA');
+    const peerB = new SyncPeer('peerB');
+    const peerC = new SyncPeer('peerC');
+
+    peerA.addItem('task1', 100);
+    peerB.addItem('task2', 110);
+    peerC.removeItem('task1', 120);
+
+    peerA.syncWith(peerB);
+    peerB.syncWith(peerC);
+    peerC.syncWith(peerA);
+
+    const stateA = peerA.lwwSet.read().sort();
+    const stateB = peerB.lwwSet.read().sort();
+    const stateC = peerC.lwwSet.read().sort();
+
+    assert.deepStrictEqual(stateA, ['task2']);
+    assert.deepStrictEqual(stateB, ['task2']);
+    assert.deepStrictEqual(stateC, ['task2']);
+});
+
+test('SyncPeer - Vector Clock Causality Sync Tracking', () => {
+    const peerA = new SyncPeer('peerA');
+    const peerB = new SyncPeer('peerB');
+
+    peerA.incrementCounter(3);
+    peerB.incrementCounter(2);
+
+    peerA.syncWith(peerB);
+
+    assert.strictEqual(peerA.clock.clock.peerA, 1);
+    assert.strictEqual(peerA.clock.clock.peerB, 1);
+    assert.strictEqual(peerA.pnCounter.value(), 5);
 });
