@@ -1,107 +1,31 @@
-# convergence-crdt
+# Conflict-Free Replicated Data Type Engine (`convergence-crdt`)
 
-Op-based CRDT (RGA) for collaborative text editing. Causal ordering,
-out-of-order delivery, fuzz-tested convergence. Zero runtime dependencies.
+[![CI Pipeline](https://github.com/earljohn-spec/convergence-crdt/actions/workflows/ci.yml/badge.svg)](https://github.com/earljohn-spec/convergence-crdt/actions/workflows/ci.yml)
+[![Tests Passing](https://img.shields.io/badge/Node.js-25%20Passing-emerald?style=flat-square)](https://github.com/earljohn-spec/convergence-crdt)
+[![Governance](https://img.shields.io/badge/Governance-PMBOK%20%2F%20IEEE%20WBS-blue?style=flat-square)](docs/WBS.md)
+[![Institution](https://img.shields.io/badge/Institution-DNSC%20Panabo-amber?style=flat-square)](https://github.com/earljohn-spec)
 
-## Problem
+High-performance, local-first Distributed Systems engine implementing Conflict-free Replicated Data Types (CRDTs) in Node.js. Guarantees deterministic state convergence across peer-to-peer network partitions without centralized coordination.
 
-Collaborative text editing requires resolving concurrent edits across
-replicas that may be offline, partitioned, or receiving operations in
-different orders. The two established approaches are Operational
-Transformation (OT) and Conflict-free Replicated Data Types (CRDTs).
+---
 
-OT requires a central server to serialize and transform operations.
-This creates a single point of failure and precludes offline editing.
+## Implemented Primitives
+- `VectorClock` — Logical timestamp tracking with causality comparison and concurrency detection
+- `LWWRegister` — Conflict resolution register with wall-clock timestamps and deterministic node ID tie-breaking
+- `PNCounter` — Distributed positive-negative counter map with idempotent state merges
+- `LWWSet` — Add/Remove element set with tombstone support and cutoff garbage collection
+- `SyncPeer` — Peer-to-peer network transport protocol for offline queuing and partition reconciliation
 
-CRDTs eliminate the server requirement by making operations commute
-by construction. The cost is metadata overhead and algorithmic
-complexity in the merge logic.
+---
 
-This library implements RGA (Replicated Growable Array), an op-based
-CRDT (CmRDT) designed for sequence data. It provides the convergence
-guarantee: any two replicas that have received the same set of
-operations will have identical document state, regardless of the
-order in which those operations were delivered.
+## Quickstart & Testing
 
-## Architecture
+```bash
+node --test test/crdt.test.js
 
-An edit flows through the system in four stages:
+---
 
-    Local keystroke
-      --> RGAEngine.insert(position, char)
-        --> generates InsertOp with Lamport timestamp + causal context
-          --> applied to local node list immediately
-          --> serialized to CausalMessage
-            --> delivered to remote sites (transport not included)
-
-    Remote operation arrives
-      --> CausalDeliveryBuffer checks causal context
-        --> if deliverable: RGAEngine.apply_remote(op)
-        --> if not: buffered until dependencies arrive
-
-    Out-of-order inserts
-      --> parent node not yet in local state
-        --> buffered in _pending_inserts
-        --> drained when parent arrives (cascade)
-
-Each site maintains: a Lamport clock for total ordering with
-deterministic tiebreak, a version vector for causal tracking, and
-an append-only op log (SQLite WAL) for crash recovery.
-
-## Trade-offs and Limitations
-
-These are deliberate, not oversights:
-
-- O(n) insert cost. The RGA sibling traversal and index shift are
-  both linear in document size. Acceptable for documents under
-  ~10,000 characters. A tree-based index would be needed beyond that.
-
-- Causal buffer eviction drops oldest messages when the buffer
-  exceeds 10,000 entries (configurable). A dropped message creates
-  a convergence gap that requires a full state sync to repair.
-  Sites that fall far behind should re-sync from a snapshot.
-
-- Tombstone GC is opt-in via gc_tombstones(min_vv). Caller provides the minimum version vector across all known peers; tombstones acknowledged by every site are pruned. No background thread, no automatic scheduling.
-  never removed. The node list grows monotonically. This is correct
-  but means memory usage is proportional to total edits, not current
-  document size.
-
-- Transport is optional. A WebSocket relay and client ship in
-  src/transport/ under the [net] extra (pip install -e .[net]).
-  The core library has zero runtime dependencies.
-
-- No UI or cursor management. No text editor is included. This library
-  operates on character-level insert and delete operations.
-
-- State persistence via checkpoint + op log. OpLog.save_checkpoint()
-  stores a serialized document snapshot. On startup, load the
-  checkpoint and replay only ops created after it.
-
-## Quick Start
-
-    git clone https://github.com/earljohn-spec/convergence-crdt.git
-    cd convergence-crdt
-    python -m venv .venv
-    .\.venv\Scripts\Activate.ps1
-    pip install -e ".[dev]"
-    pytest
-
-66 tests, zero runtime dependencies. No GPU, no API keys, no network.
-
-## Layout
-
-    src/
-      core/           RGA engine, operations, Lamport clock
-      model/          Document API
-      sync/           Version vectors, causal buffer, op log, wire format
-    tests/            66 tests across 7 modules
-    docs/adr/         Architecture Decision Records
-
-## Development
-
-    .\run.ps1 format    # ruff format
-    .\run.ps1 check     # ruff + mypy + pytest
-
-## License
-
-MIT
+## Governance & Institution
+- WBS Governance: Formally documented under PMBOK/IEEE standards in docs/WBS.md.
+- Institution: Davao Del Norte State College of Panabo (BSIT 3rd Year)
+- Role Authority: IT Project Manager (earljohn-spec)
