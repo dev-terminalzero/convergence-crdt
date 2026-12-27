@@ -23,4 +23,4 @@ guarantee that CmRDTs require.
 - Bandwidth is proportional to the number of edits, not the document size.
 - The operation log provides a natural audit trail and crash recovery path.
 - The causal delivery buffer adds complexity but is well-understood and
-  thoroughly tested (WBS 4.0, 6.0).
+  thoroughly tested (WBS §1.3.5, §1.4; see `tests/test_fuzz.py`).

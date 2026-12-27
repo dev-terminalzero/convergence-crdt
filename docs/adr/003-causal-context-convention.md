@@ -26,7 +26,8 @@ VV update after delivery: `merge(context)` then explicit `set(sender, op_counter
 
 - The deliverability predicate is a single dominance check with no
   special-casing for the sender site.
-- The VV update requires an explicit sender bump after merge, because
-  merge alone leaves the sender counter one behind.
+- The VV update requires an explicit sender bump after merge (advance to
+  `max(current, op_counter)`), because merge alone leaves the sender
+  counter one behind.
 - This convention is consistent throughout the codebase (CausalMessage,
   CausalDeliveryBuffer, OfflineManager).

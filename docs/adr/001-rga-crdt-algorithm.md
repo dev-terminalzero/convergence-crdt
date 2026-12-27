@@ -21,9 +21,10 @@ topology that other inserts depend on.
 
 ## Consequences
 
-- Insert traversal scans the skipped subtree (O(range) worst case, near
-  O(1) amortized for appends/prepends); node lookup by id is O(1) via an
-  internal map.
+- Insert traversal scans the skipped subtree (O(range) worst case;
+  appends are amortized O(1), while prepends/middle inserts shift the
+  underlying list and scan to locate position); node lookup by id is
+  O(1) via an internal map.
 - Tombstones are collected only when an all-peers minimum version vector
   acknowledges both the insert and its delete, no live or buffered node
   references the tombstone as parent, and automatic passes run every
