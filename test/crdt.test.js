@@ -144,8 +144,19 @@ test('LWWSet - Garbage Collection of Deleted Tombstones', () => {
     set.remove('item1', 150);
     set.garbageCollectTombstones(200);
 
+    // The add entry is collected; the remove tombstone is retained as a
+    // resurrection guard against stale replicas merging the old add back.
     assert.strictEqual(set.addSet.has('item1'), false);
-    assert.strictEqual(set.removeSet.has('item1'), false);
+    assert.strictEqual(set.removeSet.has('item1'), true);
+    assert.deepStrictEqual(set.read(), []);
+
+    const stale = new LWWSet();
+    stale.add('item1', 100);
+    set.merge(stale);
+    assert.deepStrictEqual(set.read(), []); // must not resurrect
+
+    set.add('item1', 300); // a genuinely newer add still wins
+    assert.deepStrictEqual(set.read(), ['item1']);
 });
 
 test('PM Governance - WBS Document Verification', () => {
@@ -237,4 +248,63 @@ test('SyncPeer - Vector Clock Causality Sync Tracking', () => {
     assert.strictEqual(peerA.clock.clock.peerA, 1);
     assert.strictEqual(peerA.clock.clock.peerB, 1);
     assert.strictEqual(peerA.pnCounter.value(), 5);
+});
+
+test('SyncPeer - getSyncState returns a deep copy', () => {
+    const peer = new SyncPeer('peerA');
+    peer.addItem('doc1', 100);
+    peer.incrementCounter(2);
+
+    const state = peer.getSyncState();
+    state.clock.peerA = 999;
+    state.pCounter.peerA = 999;
+    state.lwwAddSet.push(['evil', 1]);
+
+    assert.strictEqual(peer.clock.clock.peerA, 2);
+    assert.strictEqual(peer.pnCounter.value(), 2);
+    assert.deepStrictEqual(peer.lwwSet.read(), ['doc1']);
+});
+
+test('SyncPeer - mergeState rejects malformed state without partial merge', () => {
+    const peer = new SyncPeer('peerA');
+    peer.addItem('doc1', 100);
+
+    const badStates = [
+        null,
+        {},
+        { clock: { peerB: 5 } }, // missing fields
+        { clock: { peerB: -1 }, lwwAddSet: [], lwwRemoveSet: [], pCounter: {}, nCounter: {} },
+        { clock: { peerB: 5 }, lwwAddSet: [['evil', 'soon']], lwwRemoveSet: [], pCounter: {}, nCounter: {} },
+        { clock: { peerB: 5 }, lwwAddSet: [], lwwRemoveSet: [], pCounter: { peerB: -3 }, nCounter: {} }
+    ];
+    for (const bad of badStates) {
+        assert.throws(() => peer.mergeState(bad), TypeError);
+    }
+
+    // Nothing from the invalid states leaked in (not even the clock).
+    assert.strictEqual(peer.clock.clock.peerB, undefined);
+    assert.deepStrictEqual(peer.lwwSet.read(), ['doc1']);
+    assert.strictEqual(peer.pnCounter.value(), 0);
+});
+
+test('SyncPeer - syncWith is symmetric during a partition', () => {
+    const peerA = new SyncPeer('peerA');
+    const peerB = new SyncPeer('peerB');
+    peerB.connected = false;
+
+    peerA.addItem('onlyA', 100);
+    peerB.addItem('onlyB', 110);
+
+    peerA.syncWith(peerB);
+
+    // Neither side merges across the partition; B queues A's state.
+    assert.deepStrictEqual(peerA.lwwSet.read(), ['onlyA']);
+    assert.deepStrictEqual(peerB.lwwSet.read(), ['onlyB']);
+    assert.strictEqual(peerB.inbox.length, 1);
+
+    peerB.reconnectAndFlush();
+    assert.deepStrictEqual(peerB.lwwSet.read().sort(), ['onlyA', 'onlyB']);
+
+    peerA.syncWith(peerB);
+    assert.deepStrictEqual(peerA.lwwSet.read().sort(), ['onlyA', 'onlyB']);
 });

@@ -26,5 +26,8 @@ progress is made.
 - Memory overhead is O(p) where p is the number of out-of-order inserts
   currently buffered. In practice p is small because causal delivery
   handles most ordering.
-- The drain loop is O(p * n) per insert in the worst case but typically
-  resolves in a single pass.
+- The drain loop rescans the pending list after each successful insert;
+  parent lookup itself is O(1) via an id->node map, so the worst case is
+  O(p) rescans per drain and typical drains resolve in a single pass.
+  Buffered ops are marked seen at buffer time, so redeliveries are
+  duplicates rather than double-applies.

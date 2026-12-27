@@ -5,12 +5,12 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from src.core.identifier import OpId
-from src.core.operations import InsertOp
-from src.sync.offline_manager import OfflineManager
-from src.sync.op_log import OpLog
-from src.sync.version_vector import VersionVector
-from src.sync.wire_format import CausalMessage
+from convergence_crdt.core.identifier import OpId
+from convergence_crdt.core.operations import InsertOp
+from convergence_crdt.sync.offline_manager import OfflineManager
+from convergence_crdt.sync.op_log import OpLog
+from convergence_crdt.sync.version_vector import VersionVector
+from convergence_crdt.sync.wire_format import CausalMessage
 
 SITE_A = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
@@ -131,6 +131,57 @@ class TestOfflineManager:
             assert mgr.reconnect() == 1
             assert mgr.reconnect() == 0
             assert len(sent) == 1
+
+    def test_send_exception_queues_op_and_goes_offline(self, tmp_path: Path) -> None:
+        """A raising send callback must not crash the local edit path."""
+
+        def boom(msg: CausalMessage) -> bool:
+            raise ConnectionError("socket dropped")
+
+        vv = VersionVector()
+        with OpLog(tmp_path / "test.db") as log:
+            mgr = OfflineManager(log, vv, SITE_A, send=boom)
+            msg = mgr.record_local_op(_make_op(1))  # must not raise
+            assert msg.op.op_id.counter == 1
+            assert mgr.is_online is False
+            assert mgr.backlog == 1
+            assert vv.get(SITE_A) == 1
+
+    def test_reconnect_send_exception_stops_replay(self, tmp_path: Path) -> None:
+        calls = 0
+
+        def flaky(msg: CausalMessage) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("network down")
+            return True
+
+        vv = VersionVector()
+        with OpLog(tmp_path / "test.db") as log:
+            mgr = OfflineManager(log, vv, SITE_A, send=flaky)
+            mgr.go_offline()
+            for i in range(1, 4):
+                mgr.record_local_op(_make_op(i))
+            assert mgr.reconnect() == 1
+            assert mgr.is_online is False
+            assert mgr.backlog == 2
+
+    def test_foreign_op_rejected_without_side_effects(self, tmp_path: Path) -> None:
+        import uuid
+
+        import pytest
+
+        other = uuid.UUID(int=99)
+        foreign = InsertOp(op_id=OpId(counter=7, site_id=other), char="x", parent_id=None)
+        vv = VersionVector()
+        with OpLog(tmp_path / "test.db") as log:
+            mgr = OfflineManager(log, vv, SITE_A, send=lambda m: True)
+            with pytest.raises(ValueError):
+                mgr.record_local_op(foreign)
+            assert vv.get(SITE_A) == 0
+            assert vv.get(other) == 0
+            assert mgr.backlog == 0
 
     def test_crash_recovery_integration(self, tmp_path: Path) -> None:
         """Ops survive manager teardown and are replayed on fresh reconnect."""

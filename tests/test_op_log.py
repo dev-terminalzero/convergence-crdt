@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from src.core.identifier import OpId
-from src.core.operations import InsertOp
-from src.sync.op_log import OpLog
-from src.sync.version_vector import VersionVector
-from src.sync.wire_format import CausalMessage
+from convergence_crdt.core.identifier import OpId
+from convergence_crdt.core.operations import InsertOp
+from convergence_crdt.sync.op_log import OpLog
+from convergence_crdt.sync.version_vector import VersionVector
+from convergence_crdt.sync.wire_format import CausalMessage
 
 SITE_A = uuid.UUID("00000000-0000-0000-0000-000000000001")
 SITE_B = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -202,7 +202,7 @@ class TestCheckpoint:
 
     def test_save_and_load_checkpoint(self, tmp_path: Path) -> None:
         """Checkpoint survives save/load roundtrip."""
-        from src.sync.op_log import OpLog
+        from convergence_crdt.sync.op_log import OpLog
 
         db = tmp_path / "test.db"
         with OpLog(db) as log:
@@ -212,7 +212,7 @@ class TestCheckpoint:
 
     def test_checkpoint_overwrites(self, tmp_path: Path) -> None:
         """Second save replaces the first."""
-        from src.sync.op_log import OpLog
+        from convergence_crdt.sync.op_log import OpLog
 
         db = tmp_path / "test.db"
         with OpLog(db) as log:
@@ -222,8 +222,8 @@ class TestCheckpoint:
 
     def test_checkpoint_with_document(self, tmp_path: Path) -> None:
         """Full document serialize -> checkpoint -> deserialize roundtrip."""
-        from src.model.document import Document
-        from src.sync.op_log import OpLog
+        from convergence_crdt.model.document import Document
+        from convergence_crdt.sync.op_log import OpLog
 
         doc = Document()
         doc.insert_at(0, "h")

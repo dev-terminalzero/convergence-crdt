@@ -12,8 +12,8 @@ from __future__ import annotations
 import random
 import uuid
 
-from src.core.operations import CRDTOp
-from src.model.document import Document
+from convergence_crdt.core.operations import CRDTOp
+from convergence_crdt.model.document import Document
 
 SITES = [
     uuid.UUID("00000000-0000-0000-0000-000000000001"),
