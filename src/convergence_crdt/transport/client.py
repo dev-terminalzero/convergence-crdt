@@ -60,6 +60,13 @@ class TransportClient:
     async def connect(self) -> None:
         import websockets
 
+        if self._ws is not None and self.connected:
+            raise RuntimeError("TransportClient is already connected; call disconnect() first")
+        if self._ws is not None or self._recv_task is not None or self._heartbeat_task is not None:
+            # Stale state from a dropped connection: clean up old socket
+            # and background tasks before reconnecting (connecting over a
+            # live socket would leak it unreachable for disconnect()).
+            await self.disconnect()
         self._ws = await websockets.connect(self.uri)
         logger.info("Connected to %s", self.uri)
         if self.on_receive is not None:

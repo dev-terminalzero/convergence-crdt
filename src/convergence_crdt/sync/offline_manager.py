@@ -89,6 +89,12 @@ class OfflineManager:
         state changes. If sending fails (returns False or raises), the
         manager drops to offline mode and the persisted op stays in the
         backlog for ``reconnect()`` — callers never see transport errors.
+
+        Persistence happens before the local VV is advanced, so a
+        storage failure cannot strand the VV ahead of the log. A
+        duplicate ``op_id`` raises ``ValueError`` before any send or
+        state change (re-recording would otherwise stamp a causal
+        context that already includes the op itself).
         """
         if op.op_id.site_id != self._site_id:
             raise ValueError(
@@ -99,11 +105,16 @@ class OfflineManager:
         ctx = self._vv.copy()
         msg = CausalMessage(op=op, sender_id=self._site_id, causal_context=ctx)
 
+        # Persist first: if the log is closed/full this raises with the
+        # local VV still untouched. append() returning False means the
+        # op_id is already logged (duplicate record) — reject it rather
+        # than re-sending under a self-inclusive causal context.
+        if not self._log.append(msg):
+            raise ValueError(f"duplicate local op already logged: {op.op_id}")
+
         op_counter = op.op_id.counter
         if op_counter > self._vv.get(self._site_id):
             self._vv.set(self._site_id, op_counter)
-
-        self._log.append(msg)
 
         if self._online:
             if self._try_send(msg):

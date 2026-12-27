@@ -22,6 +22,8 @@ class InsertOp:
             raise TypeError(
                 f"parent_id must be an OpId or None, got {type(self.parent_id).__name__}"
             )
+        if self.parent_id is not None and self.parent_id == self.op_id:
+            raise ValueError("parent_id must not equal op_id (self-parent insert)")
         if not isinstance(self.char, str):
             raise TypeError(f"char must be a str, got {type(self.char).__name__}")
         if len(self.char) != 1:

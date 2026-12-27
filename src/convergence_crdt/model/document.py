@@ -202,13 +202,19 @@ class Document:
             return None
         if not isinstance(data, dict):
             raise TypeError(f"op_id must be an object, got {type(data).__name__}")
-        counter = data["counter"]
+        counter = data.get("counter")
         if isinstance(counter, bool) or not isinstance(counter, int) or counter < 0:
             raise ValueError(f"op_id counter must be a non-negative int, got {counter!r}")
-        site_raw = data["site_id"]
+        site_raw = data.get("site_id")
+        if site_raw is None:
+            raise ValueError("op_id site_id is required")
         if not isinstance(site_raw, str):
             raise TypeError(f"op_id site_id must be a string, got {type(site_raw).__name__}")
-        return OpId(counter=counter, site_id=uuid.UUID(site_raw))
+        try:
+            site_id = uuid.UUID(site_raw)
+        except ValueError as exc:
+            raise ValueError(f"op_id site_id is not a valid UUID: {site_raw!r}") from exc
+        return OpId(counter=counter, site_id=site_id)
 
     def serialize(self) -> str:
         with self._lock:
@@ -304,6 +310,7 @@ class Document:
             raise TypeError(f"applied_ops must be a list, got {type(applied_raw).__name__}")
 
         max_counter = stored_clock
+        seen_node_ids: set[OpId] = set()
         for node_data in nodes_raw:
             if not isinstance(node_data, dict):
                 raise TypeError(f"node entries must be objects, got {type(node_data).__name__}")
@@ -316,7 +323,12 @@ class Document:
             op_id = cls._op_id_from_dict(node_data.get("op_id"))
             if op_id is None:
                 raise ValueError("node op_id must not be null")
+            if op_id in seen_node_ids:
+                raise ValueError(f"duplicate node op_id: {op_id}")
+            seen_node_ids.add(op_id)
             parent_id = cls._op_id_from_dict(node_data.get("parent_id"))
+            if parent_id is not None and parent_id == op_id:
+                raise ValueError(f"node {op_id} must not be its own parent")
             delete_op_id = cls._op_id_from_dict(node_data.get("delete_op_id"))
             max_counter = max(max_counter, op_id.counter)
             node = RGANode(
@@ -340,12 +352,16 @@ class Document:
         pending_inserts_raw = state.get("pending_inserts", [])
         if not isinstance(pending_inserts_raw, list):
             raise TypeError("pending_inserts must be a list")
+        seen_pending_ids: set[OpId] = set()
         for pending in pending_inserts_raw:
             if not isinstance(pending, dict):
                 raise TypeError("pending_inserts entries must be objects")
             pending_op_id = cls._op_id_from_dict(pending.get("op_id"))
             if pending_op_id is None:
                 raise ValueError("pending insert op_id must not be null")
+            if pending_op_id in seen_node_ids or pending_op_id in seen_pending_ids:
+                raise ValueError(f"duplicate pending insert op_id: {pending_op_id}")
+            seen_pending_ids.add(pending_op_id)
             max_counter = max(max_counter, pending_op_id.counter)
             pending_char = pending.get("char")
             if not isinstance(pending_char, str) or len(pending_char) != 1:
@@ -372,6 +388,8 @@ class Document:
             delete_op_id = cls._op_id_from_dict(pending.get("delete_op_id"))
             if target_id is None or delete_op_id is None:
                 raise ValueError("pending delete target_id/delete_op_id must not be null")
+            if target_id in doc._engine._pending_deletes:
+                raise ValueError(f"duplicate pending delete for target: {target_id}")
             max_counter = max(max_counter, delete_op_id.counter)
             doc._engine._pending_deletes[target_id] = delete_op_id
             doc._engine._applied_ops.add(delete_op_id)
@@ -384,6 +402,16 @@ class Document:
                 raise ValueError(f"cursor position must be a non-negative int, got {position!r}")
             cursor_site = uuid.UUID(site_id_str)
             doc._cursors[cursor_site] = Cursor(site_id=cursor_site, position=position)
+
+        # Repair legacy/tampered snapshots whose buffered inserts'
+        # parents are present in the loaded nodes: drain them now
+        # instead of leaving them pending until the next local insert.
+        doc._engine._drain_pending()
+
+        # Clamp tampered cursor positions to the restored text bounds.
+        visible_len = doc._engine.visible_len
+        for cursor in doc._cursors.values():
+            cursor.position = min(cursor.position, visible_len)
 
         doc._clock._counter = max_counter
         return doc
