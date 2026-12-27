@@ -308,3 +308,71 @@ test('SyncPeer - syncWith is symmetric during a partition', () => {
     peerA.syncWith(peerB);
     assert.deepStrictEqual(peerA.lwwSet.read().sort(), ['onlyA', 'onlyB']);
 });
+
+test('Batch C - SyncPeer rejects NaN/fractional amounts and timestamps without poisoning state', () => {
+    const peer = new SyncPeer('peerA');
+
+    assert.throws(() => peer.incrementCounter(NaN), TypeError);
+    assert.throws(() => peer.incrementCounter(1.5), TypeError);
+    assert.throws(() => peer.incrementCounter(-1), TypeError);
+    assert.throws(() => peer.addItem('doc1', NaN), TypeError);
+    assert.throws(() => peer.addItem('doc1', 1.5), TypeError);
+    assert.throws(() => peer.addItem({ id: 1 }, 100), TypeError);
+
+    // Rejected calls must not partially apply (not even the clock tick).
+    assert.strictEqual(peer.pnCounter.value(), 0);
+    assert.strictEqual(peer.clock.clock.peerA, undefined);
+    assert.deepStrictEqual(peer.lwwSet.read(), []);
+
+    peer.incrementCounter(2);
+    assert.strictEqual(peer.pnCounter.value(), 2);
+});
+
+test('Batch C - mergeState rejects fractional counts and non-primitive elements', () => {
+    const peer = new SyncPeer('peerA');
+    const base = { nodeId: 'peerB', clock: {}, lwwAddSet: [], lwwRemoveSet: [], pCounter: {}, nCounter: {} };
+
+    assert.throws(() => peer.mergeState({ ...base, clock: { peerB: 1.5 } }), TypeError);
+    assert.throws(() => peer.mergeState({ ...base, pCounter: { peerB: 2.5 } }), TypeError);
+    assert.throws(() => peer.mergeState({ ...base, lwwAddSet: [[{ id: 1 }, 1]] }), TypeError);
+
+    assert.strictEqual(peer.clock.clock.peerB, undefined);
+    assert.strictEqual(peer.pnCounter.value(), 0);
+    assert.deepStrictEqual(peer.lwwSet.read(), []);
+});
+
+test('Batch C - "__proto__" node id works via proto-safe count handling', () => {
+    const vc = new VectorClock();
+    vc.increment('__proto__');
+    vc.increment('__proto__');
+    assert.strictEqual(vc.clock['__proto__'], 2);
+    // Inherited Object.prototype members must not be read as counts.
+    vc.increment('toString');
+    assert.strictEqual(vc.clock['toString'], 1);
+
+    const pc = new PNCounter();
+    pc.increment('__proto__', 3);
+    pc.decrement('__proto__', 1);
+    assert.strictEqual(pc.value(), 2);
+
+    const peer = new SyncPeer('__proto__');
+    peer.incrementCounter(2);
+    const wire = JSON.parse(JSON.stringify(peer.getSyncState()));
+    const other = new SyncPeer('peerB');
+    other.receiveState(wire);
+    assert.strictEqual(other.pnCounter.value(), 2);
+    assert.strictEqual(other.clock.clock['__proto__'], 1);
+});
+
+test('Batch C - standalone primitives reject fractional/NaN inputs', () => {
+    assert.throws(() => new VectorClock({ nodeA: 1.5 }), TypeError);
+
+    const set = new LWWSet();
+    assert.throws(() => set.add('item', 1.5), TypeError);
+    assert.throws(() => set.add('item', NaN), TypeError);
+    assert.deepStrictEqual(set.read(), []);
+
+    const reg = new LWWRegister('v', 100, 'nodeA');
+    assert.throws(() => reg.set('v2', NaN, 'nodeB'), TypeError);
+    assert.strictEqual(reg.value, 'v');
+});

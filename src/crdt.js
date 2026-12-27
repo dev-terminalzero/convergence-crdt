@@ -6,14 +6,62 @@ function isPlainObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function assertNonNegativeInteger(value, name) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+        throw new TypeError(`${name} must be a non-negative integer`);
+    }
+}
+
+function assertNodeId(value, name = 'nodeId') {
+    if (typeof value !== 'string' || value.length === 0) {
+        throw new TypeError(`${name} must be a non-empty string`);
+    }
+}
+
+function assertPrimitiveElement(value, name = 'element') {
+    // SyncPeer elements travel in sync state (often via JSON), so they
+    // must be immutable primitives: copying the entry arrays is then a
+    // true deep copy and no caller-held object can alias peer state.
+    if (value === null) return;
+    const type = typeof value;
+    if (type === 'string' || type === 'boolean') return;
+    if (type === 'number' && Number.isFinite(value)) return;
+    throw new TypeError(`${name} must be a string, finite number, boolean, or null`);
+}
+
+function copyCountMap(map) {
+    // Spread defines own properties (including "__proto__") instead of
+    // invoking setters, and keeps the result a plain object.
+    return { ...map };
+}
+
+function getCount(map, key) {
+    // Own-property read: inherited members like "toString" must not be
+    // mistaken for a count.
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : 0;
+}
+
+function setCount(map, key, value) {
+    // Plain assignment to "__proto__" would hit the Object.prototype
+    // setter (silently ignoring numbers); define an own entry instead.
+    if (key === '__proto__') {
+        Object.defineProperty(map, key, {
+            value,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+        });
+    } else {
+        map[key] = value;
+    }
+}
+
 function assertCountMap(value, name) {
     if (!isPlainObject(value)) {
         throw new TypeError(`SyncPeer state field "${name}" must be an object`);
     }
     for (const [key, count] of Object.entries(value)) {
-        if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
-            throw new TypeError(`SyncPeer state field "${name}.${key}" must be a finite number >= 0`);
-        }
+        assertNonNegativeInteger(count, `SyncPeer state field "${name}.${key}"`);
     }
 }
 
@@ -25,10 +73,9 @@ function assertEntryList(value, name) {
         if (!Array.isArray(entry) || entry.length !== 2) {
             throw new TypeError(`SyncPeer state field "${name}" entries must be [element, timestamp] pairs`);
         }
-        const ts = entry[1];
-        if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0) {
-            throw new TypeError(`SyncPeer state field "${name}" timestamps must be finite numbers >= 0`);
-        }
+        const [element, ts] = entry;
+        assertPrimitiveElement(element, `SyncPeer state field "${name}" element`);
+        assertNonNegativeInteger(ts, `SyncPeer state field "${name}" timestamps`);
     }
 }
 
@@ -61,31 +108,44 @@ function validateSyncState(state) {
 
 class VectorClock {
     constructor(clockMap = {}) {
-        this.clock = { ...clockMap };
+        assertCountMap(clockMap, 'clock');
+        this.clock = copyCountMap(clockMap);
     }
 
     increment(nodeId) {
-        this.clock[nodeId] = (this.clock[nodeId] || 0) + 1;
+        assertNodeId(nodeId);
+        setCount(this.clock, nodeId, getCount(this.clock, nodeId) + 1);
         return this;
     }
 
     merge(otherClock) {
-        const merged = { ...this.clock };
-        for (const [node, time] of Object.entries(otherClock.clock || {})) {
-            merged[node] = Math.max(merged[node] || 0, time);
+        if (otherClock === null || typeof otherClock !== 'object') {
+            throw new TypeError('otherClock must be a VectorClock-like object');
+        }
+        const otherCounts = otherClock.clock || {};
+        assertCountMap(otherCounts, 'clock');
+        const merged = copyCountMap(this.clock);
+        for (const [node, time] of Object.entries(otherCounts)) {
+            setCount(merged, node, Math.max(getCount(merged, node), time));
         }
         this.clock = merged;
         return this;
     }
 
     isConcurrent(otherClock) {
+        if (otherClock === null || typeof otherClock !== 'object') {
+            throw new TypeError('otherClock must be a VectorClock-like object');
+        }
+        const otherCounts = otherClock.clock || {};
+        assertCountMap(otherCounts, 'clock');
+
         let greater = false;
         let lesser = false;
 
-        const allNodes = new Set([...Object.keys(this.clock), ...Object.keys(otherClock.clock || {})]);
+        const allNodes = new Set([...Object.keys(this.clock), ...Object.keys(otherCounts)]);
         for (const node of allNodes) {
-            const v1 = this.clock[node] || 0;
-            const v2 = otherClock.clock[node] || 0;
+            const v1 = getCount(this.clock, node);
+            const v2 = getCount(otherCounts, node);
             if (v1 > v2) greater = true;
             if (v1 < v2) lesser = true;
         }
@@ -96,12 +156,20 @@ class VectorClock {
 
 class LWWRegister {
     constructor(value = null, timestamp = 0, nodeId = '') {
+        assertNonNegativeInteger(timestamp, 'timestamp');
+        if (typeof nodeId !== 'string') {
+            throw new TypeError('nodeId must be a string');
+        }
         this.value = value;
         this.timestamp = timestamp;
         this.nodeId = nodeId;
     }
 
     set(value, timestamp, nodeId) {
+        assertNonNegativeInteger(timestamp, 'timestamp');
+        if (typeof nodeId !== 'string') {
+            throw new TypeError('nodeId must be a string');
+        }
         if (timestamp > this.timestamp || (timestamp === this.timestamp && nodeId > this.nodeId)) {
             this.value = value;
             this.timestamp = timestamp;
@@ -110,6 +178,13 @@ class LWWRegister {
     }
 
     merge(other) {
+        if (other === null || typeof other !== 'object') {
+            throw new TypeError('other must be an LWWRegister-like object');
+        }
+        assertNonNegativeInteger(other.timestamp, 'timestamp');
+        if (typeof other.nodeId !== 'string') {
+            throw new TypeError('nodeId must be a string');
+        }
         if (other.timestamp > this.timestamp || (other.timestamp === this.timestamp && other.nodeId > this.nodeId)) {
             this.value = other.value;
             this.timestamp = other.timestamp;
@@ -126,11 +201,15 @@ class PNCounter {
     }
 
     increment(nodeId, amount = 1) {
-        this.p[nodeId] = (this.p[nodeId] || 0) + amount;
+        assertNodeId(nodeId);
+        assertNonNegativeInteger(amount, 'amount');
+        setCount(this.p, nodeId, getCount(this.p, nodeId) + amount);
     }
 
     decrement(nodeId, amount = 1) {
-        this.n[nodeId] = (this.n[nodeId] || 0) + amount;
+        assertNodeId(nodeId);
+        assertNonNegativeInteger(amount, 'amount');
+        setCount(this.n, nodeId, getCount(this.n, nodeId) + amount);
     }
 
     value() {
@@ -140,11 +219,18 @@ class PNCounter {
     }
 
     merge(other) {
-        for (const [node, val] of Object.entries(other.p || {})) {
-            this.p[node] = Math.max(this.p[node] || 0, val);
+        if (other === null || typeof other !== 'object') {
+            throw new TypeError('other must be a PNCounter-like object');
         }
-        for (const [node, val] of Object.entries(other.n || {})) {
-            this.n[node] = Math.max(this.n[node] || 0, val);
+        const otherP = other.p || {};
+        const otherN = other.n || {};
+        assertCountMap(otherP, 'pCounter');
+        assertCountMap(otherN, 'nCounter');
+        for (const [node, val] of Object.entries(otherP)) {
+            setCount(this.p, node, Math.max(getCount(this.p, node), val));
+        }
+        for (const [node, val] of Object.entries(otherN)) {
+            setCount(this.n, node, Math.max(getCount(this.n, node), val));
         }
         return this;
     }
@@ -157,11 +243,13 @@ class LWWSet {
     }
 
     add(element, timestamp) {
+        assertNonNegativeInteger(timestamp, 'timestamp');
         const existing = this.addSet.get(element) || 0;
         this.addSet.set(element, Math.max(existing, timestamp));
     }
 
     remove(element, timestamp) {
+        assertNonNegativeInteger(timestamp, 'timestamp');
         const existing = this.removeSet.get(element) || 0;
         this.removeSet.set(element, Math.max(existing, timestamp));
     }
@@ -178,6 +266,17 @@ class LWWSet {
     }
 
     merge(other) {
+        if (!other || !(other.addSet instanceof Map) || !(other.removeSet instanceof Map)) {
+            throw new TypeError('other must be an LWWSet');
+        }
+        // Validate every timestamp before mutating, so a corrupt entry
+        // cannot leave a half-merged set behind.
+        for (const [, ts] of other.addSet.entries()) {
+            assertNonNegativeInteger(ts, 'timestamp');
+        }
+        for (const [, ts] of other.removeSet.entries()) {
+            assertNonNegativeInteger(ts, 'timestamp');
+        }
         for (const [element, ts] of other.addSet.entries()) {
             this.add(element, ts);
         }
@@ -204,6 +303,7 @@ class LWWSet {
 
 class SyncPeer {
     constructor(nodeId) {
+        assertNodeId(nodeId);
         this.nodeId = nodeId;
         this.clock = new VectorClock();
         this.lwwSet = new LWWSet();
@@ -213,22 +313,29 @@ class SyncPeer {
     }
 
     addItem(element, timestamp) {
+        assertPrimitiveElement(element);
+        assertNonNegativeInteger(timestamp, 'timestamp');
         this.clock.increment(this.nodeId);
         this.lwwSet.add(element, timestamp);
     }
 
     removeItem(element, timestamp) {
+        assertPrimitiveElement(element);
+        assertNonNegativeInteger(timestamp, 'timestamp');
         this.clock.increment(this.nodeId);
         this.lwwSet.remove(element, timestamp);
     }
 
     incrementCounter(amount = 1) {
+        assertNonNegativeInteger(amount, 'amount');
         this.clock.increment(this.nodeId);
         this.pnCounter.increment(this.nodeId, amount);
     }
 
     getSyncState() {
-        // Deep copy: callers must never alias (and mutate) live peer state.
+        // Deep copy: callers must never alias (and mutate) live peer
+        // state. Maps and entry arrays are rebuilt; elements are
+        // immutable primitives by contract, so copying entries suffices.
         return {
             nodeId: this.nodeId,
             clock: { ...this.clock.clock },
@@ -262,8 +369,8 @@ class SyncPeer {
             this.lwwSet.remove(element, ts);
         }
         const otherPNC = new PNCounter();
-        otherPNC.p = { ...clean.pCounter };
-        otherPNC.n = { ...clean.nCounter };
+        otherPNC.p = copyCountMap(clean.pCounter);
+        otherPNC.n = copyCountMap(clean.nCounter);
         this.pnCounter.merge(otherPNC);
     }
 
