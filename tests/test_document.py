@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 
-from src.model.document import Document
+from convergence_crdt.model.document import Document
 
 SITE_A = uuid.UUID("00000000-0000-0000-0000-000000000001")
 SITE_B = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -121,3 +121,94 @@ class TestDocumentSerialization:
         # Applying the same op again should be rejected
         assert restored.apply_remote(op) is False
         assert restored.get_text() == "A"
+
+
+class TestDocumentCursorAndBounds:
+    def test_cursor_shifts_left_on_remote_delete_before_cursor(self) -> None:
+        doc_a = Document(site_id=SITE_A)
+        ops = [doc_a.insert_at(i, ch) for i, ch in enumerate("abc")]
+        assert doc_a.get_cursor() == 3
+
+        doc_b = Document(site_id=SITE_B)
+        for op in ops:
+            doc_b.apply_remote(op)
+        del_op = doc_b.delete_at(0)
+
+        doc_a.apply_remote(del_op)
+        assert doc_a.get_text() == "bc"
+        assert doc_a.get_cursor() == 2
+
+    def test_insert_at_out_of_range_raises_and_preserves_state(self) -> None:
+        import pytest
+
+        doc = Document(site_id=SITE_A)
+        doc.insert_at(0, "a")
+        with pytest.raises(IndexError):
+            doc.insert_at(999, "x")
+        with pytest.raises(IndexError):
+            doc.insert_at(-1, "x")
+        with pytest.raises(IndexError):
+            doc.delete_at(-1)
+        assert doc.get_text() == "a"
+        assert doc.get_cursor() == 1
+
+
+class TestDocumentSerializationCompleteness:
+    def test_pending_delete_survives_roundtrip(self) -> None:
+        """Delete-before-insert must still tombstone after restore."""
+        from convergence_crdt.core.identifier import OpId
+        from convergence_crdt.core.operations import DeleteOp, InsertOp
+
+        doc = Document(site_id=SITE_B)
+        insert_id = OpId(counter=4, site_id=SITE_A)
+        doc.apply_remote(DeleteOp(op_id=OpId(counter=5, site_id=SITE_A), target_id=insert_id))
+
+        restored = Document.deserialize(doc.serialize())
+        restored.apply_remote(InsertOp(op_id=insert_id, char="x", parent_id=None))
+        assert restored.get_text() == ""
+
+    def test_pending_insert_survives_roundtrip(self) -> None:
+        from convergence_crdt.core.identifier import OpId
+        from convergence_crdt.core.operations import InsertOp
+
+        doc = Document(site_id=SITE_B)
+        doc.apply_remote(
+            InsertOp(
+                op_id=OpId(counter=2, site_id=SITE_A),
+                char="y",
+                parent_id=OpId(counter=1, site_id=SITE_A),
+            )
+        )
+
+        restored = Document.deserialize(doc.serialize())
+        restored.apply_remote(
+            InsertOp(op_id=OpId(counter=1, site_id=SITE_A), char="x", parent_id=None)
+        )
+        assert restored.get_text() == "xy"
+
+    def test_clock_cannot_regress_below_existing_ops(self) -> None:
+        doc = Document(site_id=SITE_A)
+        doc.insert_at(0, "a")
+        doc.insert_at(1, "b")
+
+        data = json.loads(doc.serialize())
+        data["clock"] = 0  # tamper/stale clock
+        restored = Document.deserialize(json.dumps(data))
+
+        op = restored.insert_at(2, "c")
+        assert op.op_id.counter > 2
+        assert restored.get_text() == "abc"
+
+    def test_cursor_and_delete_id_survive_roundtrip(self) -> None:
+        doc_a = Document(site_id=SITE_A)
+        doc_a.insert_at(0, "a")
+        doc_a.insert_at(1, "b")
+        doc_a.delete_at(0)
+        assert doc_a.get_cursor() == 1
+
+        restored = Document.deserialize(doc_a.serialize())
+        assert restored.get_text() == "b"
+        assert restored.get_cursor() == 1
+        tombstone = restored._engine.nodes[0]
+        assert tombstone.is_tombstone is True
+        assert tombstone.delete_op_id is not None

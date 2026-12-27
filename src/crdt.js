@@ -2,6 +2,63 @@
  * Convergence CRDT Core Engine with Peer-to-Peer Network Sync Protocol
  */
 
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function assertCountMap(value, name) {
+    if (!isPlainObject(value)) {
+        throw new TypeError(`SyncPeer state field "${name}" must be an object`);
+    }
+    for (const [key, count] of Object.entries(value)) {
+        if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
+            throw new TypeError(`SyncPeer state field "${name}.${key}" must be a finite number >= 0`);
+        }
+    }
+}
+
+function assertEntryList(value, name) {
+    if (!Array.isArray(value)) {
+        throw new TypeError(`SyncPeer state field "${name}" must be an array of [element, timestamp] pairs`);
+    }
+    for (const entry of value) {
+        if (!Array.isArray(entry) || entry.length !== 2) {
+            throw new TypeError(`SyncPeer state field "${name}" entries must be [element, timestamp] pairs`);
+        }
+        const ts = entry[1];
+        if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0) {
+            throw new TypeError(`SyncPeer state field "${name}" timestamps must be finite numbers >= 0`);
+        }
+    }
+}
+
+// Validate a sync state in full and return a deep-copied, normalized
+// version. Validation happens before any mutation so a malformed state
+// can never partially merge.
+function validateSyncState(state) {
+    if (!isPlainObject(state)) {
+        throw new TypeError('SyncPeer state must be an object');
+    }
+    for (const field of ['clock', 'lwwAddSet', 'lwwRemoveSet', 'pCounter', 'nCounter']) {
+        if (!(field in state)) {
+            throw new TypeError(`SyncPeer state is missing field "${field}"`);
+        }
+    }
+    assertCountMap(state.clock, 'clock');
+    assertCountMap(state.pCounter, 'pCounter');
+    assertCountMap(state.nCounter, 'nCounter');
+    assertEntryList(state.lwwAddSet, 'lwwAddSet');
+    assertEntryList(state.lwwRemoveSet, 'lwwRemoveSet');
+    return {
+        nodeId: state.nodeId,
+        clock: { ...state.clock },
+        lwwAddSet: state.lwwAddSet.map(([el, ts]) => [el, ts]),
+        lwwRemoveSet: state.lwwRemoveSet.map(([el, ts]) => [el, ts]),
+        pCounter: { ...state.pCounter },
+        nCounter: { ...state.nCounter }
+    };
+}
+
 class VectorClock {
     constructor(clockMap = {}) {
         this.clock = { ...clockMap };
@@ -131,11 +188,15 @@ class LWWSet {
     }
 
     garbageCollectTombstones(cutoffTimestamp) {
+        // Only drop the (now unreachable) add entry. The remove
+        // tombstone MUST be retained: if a stale replica later merges
+        // its old add back in, read() compares against this timestamp
+        // and the element stays deleted instead of resurrecting.
+        // Callers must only pass a cutoff every peer has acknowledged.
         for (const [element, removeTs] of this.removeSet.entries()) {
             const addTs = this.addSet.get(element) || 0;
             if (removeTs > addTs && removeTs < cutoffTimestamp) {
                 this.addSet.delete(element);
-                this.removeSet.delete(element);
             }
         }
     }
@@ -167,50 +228,68 @@ class SyncPeer {
     }
 
     getSyncState() {
+        // Deep copy: callers must never alias (and mutate) live peer state.
         return {
             nodeId: this.nodeId,
-            clock: this.clock.clock,
-            lwwAddSet: Array.from(this.lwwSet.addSet.entries()),
-            lwwRemoveSet: Array.from(this.lwwSet.removeSet.entries()),
+            clock: { ...this.clock.clock },
+            lwwAddSet: Array.from(this.lwwSet.addSet.entries(), ([el, ts]) => [el, ts]),
+            lwwRemoveSet: Array.from(this.lwwSet.removeSet.entries(), ([el, ts]) => [el, ts]),
             pCounter: { ...this.pnCounter.p },
             nCounter: { ...this.pnCounter.n }
         };
     }
 
     receiveState(state) {
+        // Validate (and detach from caller-owned objects) before
+        // queueing or merging, so malformed states are rejected with
+        // TypeError and never enter the inbox or partially apply.
+        const clean = validateSyncState(state);
         if (!this.connected) {
-            this.inbox.push(state);
+            this.inbox.push(clean);
             return false;
         }
-        this.mergeState(state);
+        this.mergeState(clean);
         return true;
     }
 
     mergeState(state) {
-        this.clock.merge(new VectorClock(state.clock));
-        for (const [element, ts] of state.lwwAddSet) {
+        const clean = validateSyncState(state);
+        this.clock.merge(new VectorClock(clean.clock));
+        for (const [element, ts] of clean.lwwAddSet) {
             this.lwwSet.add(element, ts);
         }
-        for (const [element, ts] of state.lwwRemoveSet) {
+        for (const [element, ts] of clean.lwwRemoveSet) {
             this.lwwSet.remove(element, ts);
         }
         const otherPNC = new PNCounter();
-        otherPNC.p = state.pCounter;
-        otherPNC.n = state.nCounter;
+        otherPNC.p = { ...clean.pCounter };
+        otherPNC.n = { ...clean.nCounter };
         this.pnCounter.merge(otherPNC);
     }
 
     reconnectAndFlush() {
         this.connected = true;
         while (this.inbox.length > 0) {
-            const pendingState = this.inbox.shift();
+            // Shift only after a successful merge: a state that fails
+            // validation stays queued instead of being silently dropped.
+            const pendingState = this.inbox[0];
             this.mergeState(pendingState);
+            this.inbox.shift();
         }
     }
 
     syncWith(otherPeer) {
+        if (otherPeer === this) return;
         const stateA = this.getSyncState();
         const stateB = otherPeer.getSyncState();
+        if (!this.connected || !otherPeer.connected) {
+            // Partition: neither side merges. The disconnected side
+            // queues the other's (a)sync state for reconnectAndFlush();
+            // a later syncWith() after reconnect reconciles both ways.
+            if (!this.connected) this.receiveState(stateB);
+            if (!otherPeer.connected) otherPeer.receiveState(stateA);
+            return;
+        }
         this.receiveState(stateB);
         otherPeer.receiveState(stateA);
     }

@@ -21,8 +21,14 @@ topology that other inserts depend on.
 
 ## Consequences
 
-- Insert traversal is O(n) worst case but O(1) amortized for typical edits.
-- Tombstones accumulate over time; garbage collection is deferred to a
-  future milestone.
+- Insert traversal scans the skipped subtree (O(range) worst case, near
+  O(1) amortized for appends/prepends); node lookup by id is O(1) via an
+  internal map.
+- Tombstones are collected only when an all-peers minimum version vector
+  acknowledges both the insert and its delete, no live or buffered node
+  references the tombstone as parent, and automatic passes run every
+  `gc_interval_ops` local ops against a caller-supplied watermark
+  (`RGAEngine.set_gc_watermark`). Collected ids stay in the applied-op
+  set so stale redeliveries cannot resurrect deleted characters.
 - The parent-reference model maps naturally to the position-based Document
   API (insert_at, delete_at).

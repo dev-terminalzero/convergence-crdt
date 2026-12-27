@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import uuid
 
-from src.core.identifier import OpId
-from src.core.operations import DeleteOp, InsertOp
-from src.sync.causal_buffer import CausalDeliveryBuffer
-from src.sync.version_vector import VersionVector
-from src.sync.wire_format import CausalMessage
+from convergence_crdt.core.identifier import OpId
+from convergence_crdt.core.operations import DeleteOp, InsertOp
+from convergence_crdt.sync.causal_buffer import CausalDeliveryBuffer
+from convergence_crdt.sync.version_vector import VersionVector
+from convergence_crdt.sync.wire_format import CausalMessage
 
 SITE_A = uuid.UUID("00000000-0000-0000-0000-000000000001")
 SITE_B = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -313,3 +313,76 @@ class TestCausalDeliveryBuffer:
         buf.receive(msg3)
         assert local_vv.get(SITE_A) == 2
         assert local_vv.get(SITE_B) == 1
+
+
+class TestCausalBufferDuplicates:
+    """Exactly-once delivery: duplicates and spoofed senders are rejected."""
+
+    def test_duplicate_delivery_not_redelivered(self) -> None:
+        buf = CausalDeliveryBuffer(VersionVector())
+        op = InsertOp(op_id=OpId(counter=1, site_id=SITE_A), char="A", parent_id=None)
+        msg = CausalMessage(op=op, sender_id=SITE_A, causal_context=VersionVector())
+
+        assert buf.receive(msg) == [op]
+        assert buf.receive(msg) == []  # network retry: duplicate
+
+    def test_duplicate_buffered_message_delivered_once(self) -> None:
+        buf = CausalDeliveryBuffer(VersionVector())
+        ctx2 = VersionVector()
+        ctx2.set(SITE_A, 1)
+        op2 = InsertOp(
+            op_id=OpId(counter=2, site_id=SITE_A),
+            char="B",
+            parent_id=OpId(counter=1, site_id=SITE_A),
+        )
+        msg2 = CausalMessage(op=op2, sender_id=SITE_A, causal_context=ctx2)
+        op1 = InsertOp(op_id=OpId(counter=1, site_id=SITE_A), char="A", parent_id=None)
+        msg1 = CausalMessage(op=op1, sender_id=SITE_A, causal_context=VersionVector())
+
+        assert buf.receive(msg2) == []
+        assert buf.receive(msg2) == []  # duplicate while buffered
+        assert buf.buffered_count == 1
+        assert buf.receive(msg1) == [op1, op2]
+
+    def test_sender_mismatch_rejected(self) -> None:
+        import pytest
+
+        # Claims sender A but the op originates from B: construction is
+        # rejected (the buffer additionally re-checks at receive()).
+        op = InsertOp(op_id=OpId(counter=5, site_id=SITE_B), char="E", parent_id=None)
+        with pytest.raises(ValueError, match="does not match op site"):
+            CausalMessage(op=op, sender_id=SITE_A, causal_context=VersionVector())
+
+
+class TestCausalBufferConfig:
+    def test_sync_config_drives_buffer_limits(self) -> None:
+        from convergence_crdt.config import SyncConfig
+
+        cfg = SyncConfig(max_causal_buffer_size=2, stale_op_threshold_ops=100)
+        buf = CausalDeliveryBuffer(VersionVector(), sync_config=cfg)
+        assert buf.max_buffer_size == 2
+        assert buf.stale_threshold == 100
+
+        # Three messages all waiting on a missing SITE_C:7 dependency;
+        # capacity 2 from config means the oldest is dropped.
+        for counter in (8, 9, 10):
+            ctx = VersionVector()
+            ctx.set(SITE_C, 7)
+            ctx.set(SITE_A, counter - 1)
+            op = InsertOp(
+                op_id=OpId(counter=counter, site_id=SITE_A),
+                char="x",
+                parent_id=None,
+            )
+            buf.receive(CausalMessage(op=op, sender_id=SITE_A, causal_context=ctx))
+        assert buf.buffered_count == 2
+
+    def test_explicit_sizes_override_config(self) -> None:
+        from convergence_crdt.config import SyncConfig
+
+        cfg = SyncConfig(max_causal_buffer_size=2, stale_op_threshold_ops=100)
+        buf = CausalDeliveryBuffer(
+            VersionVector(), max_buffer_size=7, stale_threshold=70, sync_config=cfg
+        )
+        assert buf.max_buffer_size == 7
+        assert buf.stale_threshold == 70
