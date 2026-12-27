@@ -120,5 +120,5 @@ merging across the partition.
 ## Governance
 
 - Work Breakdown Structure: [docs/WBS.md](docs/WBS.md) (PMBOK / IEEE)
-- Institution: Davao Del Norte State College of Panabo (BSIT 3rd Year)
+- Maintainer: dev-terminalzero (solo project)
 - Project lead: IT Project Manager (earljohn-spec)
