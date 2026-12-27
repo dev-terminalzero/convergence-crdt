@@ -95,6 +95,36 @@ class TestDocumentCursor:
         # A cursor should shift right to 3
         assert doc_a.get_cursor() == 3
 
+    def test_cursor_matches_for_buffered_remote_insert(self) -> None:
+        # A (smaller site id) has "x" with cursor after it. B inserts
+        # "a" at 0 then "b" after it; B's ops sort before A's "x", so
+        # both remote chars land before A's cursor.
+        doc_a = Document(site_id=SITE_A)
+        doc_a.insert_at(0, "x")
+        assert doc_a.get_cursor() == 1
+
+        doc_b = Document(site_id=SITE_B)
+        op_a = doc_b.insert_at(0, "a")
+        op_b = doc_b.insert_at(1, "b")
+
+        direct = Document.deserialize(doc_a.serialize())
+        direct.apply_remote(op_a)
+        direct.apply_remote(op_b)
+        assert direct.get_text() == "abx"
+        assert direct.get_cursor() == 3
+
+        # Delivering "b" first buffers it; when "a" arrives the engine
+        # drains "b" internally. The cursor must end up exactly as in
+        # the in-order case (regression: drained inserts used to be
+        # missed, leaving the cursor at 2).
+        buffered = Document.deserialize(doc_a.serialize())
+        assert buffered.apply_remote(op_b) is True
+        assert buffered.get_text() == "x"
+        assert buffered.get_cursor() == 1
+        buffered.apply_remote(op_a)
+        assert buffered.get_text() == "abx"
+        assert buffered.get_cursor() == 3
+
 
 class TestDocumentSerialization:
     def test_serialize_deserialize_roundtrip(self) -> None:

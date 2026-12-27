@@ -175,11 +175,22 @@ class Document:
         pre_delete_pos = (
             self._get_visible_position(op.target_id) if isinstance(op, DeleteOp) else None
         )
+        # For inserts, capture the visible node immediately left of the
+        # cursor (its anchor). Applying an insert can also drain
+        # previously buffered inserts, so adjusting by the single op's
+        # position would miss those; re-anchoring after the apply
+        # accounts for every newly visible node in one step.
+        is_insert = isinstance(op, InsertOp)
+        insert_anchor = self._cursor_left_neighbor() if is_insert else None
+        insert_cursor_before = self._cursors[self._site_id].position if is_insert else 0
         self._clock.observe(op.op_id.counter)
         applied = self._engine.apply(op)
 
         if applied:
-            self._adjust_cursor_for_remote_op(op, delete_pos=pre_delete_pos)
+            if is_insert:
+                self._adjust_cursor_for_remote_insert(insert_anchor, insert_cursor_before)
+            else:
+                self._adjust_cursor_for_remote_op(op, delete_pos=pre_delete_pos)
 
         return applied
 
@@ -457,16 +468,47 @@ class Document:
 
         raise IndexError(f"Position {position} out of range")
 
+    def _visible_op_ids(self) -> list[OpId]:
+        """OpIds of visible nodes, in document order."""
+        return [node.op_id for node in self._engine.nodes if node.is_visible]
+
+    def _cursor_left_neighbor(self) -> OpId | None:
+        """Visible node immediately left of the local cursor (None at 0)."""
+        cursor = self._cursors[self._site_id]
+        if cursor.position <= 0:
+            return None
+        visible = self._visible_op_ids()
+        if not visible:
+            return None
+        return visible[min(cursor.position, len(visible)) - 1]
+
+    def _adjust_cursor_for_remote_insert(self, anchor: OpId | None, cursor_before: int) -> None:
+        """Re-anchor the local cursor after a remote insert apply.
+
+        Insert-only applies (including inserts drained from the
+        engine's pending buffer) never remove visible nodes, so the
+        cursor keeps sitting immediately after its pre-apply left
+        neighbor; its new index automatically reflects every newly
+        visible node inserted before that neighbor, while nodes
+        inserted at/after the cursor correctly stay to its right.
+        """
+        cursor = self._cursors[self._site_id]
+        if cursor_before <= 0:
+            cursor.position = 0
+            return
+        visible_after = self._visible_op_ids()
+        if anchor is not None and anchor in visible_after:
+            cursor.position = visible_after.index(anchor) + 1
+        else:
+            # Defensive fallback for a cursor that did not point at a
+            # visible node before the apply (invalid pre-state).
+            cursor.position = min(cursor_before, len(visible_after))
+
     def _adjust_cursor_for_remote_op(self, op: CRDTOp, delete_pos: int | None = None) -> None:
-        """Adjust local cursor position when a remote op is applied."""
+        """Adjust local cursor position when a remote delete is applied."""
         cursor = self._cursors[self._site_id]
 
-        if isinstance(op, InsertOp):
-            # If the remote insert is before our cursor, shift right
-            insert_pos = self._get_visible_position(op.op_id)
-            if insert_pos is not None and insert_pos < cursor.position:
-                cursor.position += 1
-        elif isinstance(op, DeleteOp) and delete_pos is not None and delete_pos < cursor.position:
+        if isinstance(op, DeleteOp) and delete_pos is not None and delete_pos < cursor.position:
             # Remote delete before our cursor: shift left. ``delete_pos``
             # is the pre-delete visible position captured by
             # apply_remote (post-delete the node is a tombstone).
