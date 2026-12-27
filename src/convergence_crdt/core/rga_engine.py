@@ -55,6 +55,26 @@ class RGAEngine:
     def config(self) -> CoreConfig:
         return self._config
 
+    @staticmethod
+    def _validated_watermark(min_vv: dict[str, int]) -> dict[str, int]:
+        """Validate and copy a GC watermark.
+
+        Shared by ``set_gc_watermark`` and ``gc_tombstones`` so every
+        GC entry point rejects bool/non-int/negative counters the same
+        way instead of leaking a raw comparison error (or silently
+        treating ``True`` as counter 1).
+        """
+        if not isinstance(min_vv, dict):
+            raise TypeError(f"GC watermark must be a dict, got {type(min_vv).__name__}")
+        watermark: dict[str, int] = {}
+        for site_key, counter in min_vv.items():
+            if isinstance(counter, bool) or not isinstance(counter, int) or counter < 0:
+                raise ValueError(
+                    f"GC watermark counter for {site_key!r} must be a non-negative int"
+                )
+            watermark[str(site_key)] = counter
+        return watermark
+
     def set_gc_watermark(self, min_vv: dict[str, int]) -> None:
         """Record the minimum version vector across all known peers.
 
@@ -63,13 +83,7 @@ class RGAEngine:
         watermark collects nothing, so GC stays opt-in until the caller
         supplies peer acknowledgements.
         """
-        watermark: dict[str, int] = {}
-        for site_key, counter in min_vv.items():
-            if isinstance(counter, bool) or not isinstance(counter, int) or counter < 0:
-                raise ValueError(
-                    f"GC watermark counter for {site_key!r} must be a non-negative int"
-                )
-            watermark[str(site_key)] = counter
+        watermark = self._validated_watermark(min_vv)
         with self._lock:
             self._gc_watermark = watermark
 
@@ -293,6 +307,7 @@ class RGAEngine:
         Returns:
             Number of tombstones removed.
         """
+        watermark = self._validated_watermark(min_vv)
         referenced_parents: set[OpId] = {
             n.parent_id for n in self._nodes if n.parent_id is not None
         } | {op.parent_id for op in self._pending_inserts if op.parent_id is not None}
@@ -305,9 +320,9 @@ class RGAEngine:
                 continue
             author_key = str(node.op_id.site_id)
             deleter_key = str(node.delete_op_id.site_id)
-            if min_vv.get(author_key, 0) < node.op_id.counter:
+            if watermark.get(author_key, 0) < node.op_id.counter:
                 continue
-            if min_vv.get(deleter_key, 0) < node.delete_op_id.counter:
+            if watermark.get(deleter_key, 0) < node.delete_op_id.counter:
                 continue
             removable.add(node.op_id)
         if not removable:
