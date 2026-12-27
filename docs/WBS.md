@@ -2,7 +2,7 @@
 
 **Project:** Conflict-free Replicated Data Type Engine (`convergence-crdt`)  
 **IT Project Manager:** Earl John Plaza  
-**Institution:** Davao Del Norte State College of Panabo (BSIT 3rd Year)  
+**Maintainer:** dev-terminalzero (solo project)  
 **Governance Standard:** PMBOK / IEEE Systems Engineering Standard  
 
 ---
