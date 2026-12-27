@@ -3,7 +3,7 @@
 **Project:** Conflict-free Replicated Data Type Engine (`convergence-crdt`)  
 **IT Project Manager:** Earl John Plaza  
 **Maintainer:** dev-terminalzero (solo project)  
-**Governance Standard:** PMBOK / IEEE Systems Engineering Standard  
+**Governance Standard:** PMBOK/IEEE-style systems engineering  
 
 ---
 
@@ -25,7 +25,7 @@
 - **1.3.1 Vector Clock Engine:** Implement logical timestamp tracking across distributed node IDs.
 - **1.3.2 LWW-Register & PN-Counter Implementations:** Build conflict resolution registers with timestamp tie-breakers.
 - **1.3.3 LWW-Element-Set & Tombstone GC:** Implement element addition, deletion tombstones, and acknowledgement-gated garbage collection.
-- **1.3.4 Python RGA Engine & Document API:** Implement position-based insert/delete, cursor tracking, buffered out-of-order delivery, and JSON state serialization.
+- **1.3.4 Python RGA Engine & Document API:** Implement position-based insert/delete, cursor tracking, buffered out-of-order delivery, and JSON state serialization (format v2, with legacy v1 loadable).
 - **1.3.5 Sync & Transport:** Implement causal delivery, the persistent offline op log with replay, wire-format validation, and the WebSocket relay/client with protocol-level heartbeats.
 
 ### 1.4 Quality Assurance & State Convergence Testing (SRE / QA Lead)
@@ -35,5 +35,5 @@
 - **1.4.4 Robustness & Concurrency Tests:** Validate malformed-input rejection at every parse boundary and thread safety of shared engine/document/log instances.
 
 ### 1.5 Packaging & Release Governance
-- **1.5.1 Python Packaging:** Ship the `convergence_crdt` package from the `src/` layout (wheel-verified imports).
-- **1.5.2 CI Quality Gate:** Run the Node suite and the Python suite (pytest, ruff check/format, strict mypy) on every push and pull request.
+- **1.5.1 Python Packaging:** Ship the `convergence_crdt` package from the `src/` layout (wheel-verified at packaging time; CI installs editable but does not build a wheel).
+- **1.5.2 CI Quality Gate:** Run the Node suite and the Python suite (pytest, ruff check/format, strict mypy) on pushes to `main` and pull requests targeting `main`.

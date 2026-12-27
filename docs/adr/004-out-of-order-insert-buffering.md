@@ -27,7 +27,9 @@ progress is made.
   currently buffered. In practice p is small because causal delivery
   handles most ordering.
 - The drain loop rescans the pending list after each successful insert;
-  parent lookup itself is O(1) via an id->node map, so the worst case is
-  O(p) rescans per drain and typical drains resolve in a single pass.
-  Buffered ops are marked seen at buffer time, so redeliveries are
-  duplicates rather than double-applies.
+  parent lookup itself is O(1) via an id->node map, so a drain makes at
+  most O(p) rescans (worst-case O(p²) scanning time) and typical drains
+  resolve in a single pass. Buffered ops are marked seen at buffer time,
+  so redeliveries are duplicates rather than double-applies. Loading a
+  serialized document also drains any buffered inserts whose parents are
+  present in the loaded nodes.

@@ -1,6 +1,6 @@
 # Conflict-Free Replicated Data Type Engine (`convergence-crdt`)
 
-[![CI Pipeline](https://github.com/earljohn-spec/convergence-crdt/actions/workflows/ci.yml/badge.svg)](https://github.com/earljohn-spec/convergence-crdt/actions/workflows/ci.yml)
+[![CI Pipeline](https://github.com/dev-terminalzero/convergence-crdt/actions/workflows/ci.yml/badge.svg)](https://github.com/dev-terminalzero/convergence-crdt/actions/workflows/ci.yml)
 
 Local-first CRDTs that converge deterministically across replicas and
 network partitions without a central coordinator. The repository contains
@@ -50,9 +50,11 @@ assert doc_a.get_text() == doc_b.get_text() == "hi"
 ```
 
 For networked deployments, compose the sync stack: stamp locally created
-ops with `OfflineManager` (persisted via `OpLog` while offline), deliver
-remote ops through `CausalDeliveryBuffer` for causal ordering, and move
-`CausalMessage` JSON over `TransportClient`/`RelayServer` (WebSocket).
+ops with `OfflineManager` (persisted via `OpLog`, flushed on send, and
+replayed on reconnect; recording the same local op twice raises
+`ValueError`), deliver remote ops through `CausalDeliveryBuffer` for
+causal ordering, and move `CausalMessage` JSON over
+`TransportClient`/`RelayServer` (WebSocket).
 The relay is a dumb broadcast hub — no auth, ordering, or persistence —
 so run it only on trusted networks or behind TLS/auth termination.
 
@@ -72,9 +74,12 @@ client = TransportClient("ws://localhost:8765", heartbeat_interval_ms=config.syn
 ```
 
 Tombstone GC is watermark-gated: automatic passes every
-`config.core.gc_interval_ops` local ops only collect tombstones that every
+`config.core.gc_interval_ops` applied ops only collect tombstones that every
 peer has acknowledged (insert *and* delete), via
 `Document.set_gc_watermark(min_vv)` — see `RGAEngine.gc_tombstones`.
+
+`Document.serialize()` writes format v2 (nodes, pending inserts/deletes,
+and cursors); `deserialize()` also accepts legacy v1 payloads.
 
 ## JavaScript usage
 
@@ -87,12 +92,14 @@ const peerB = new SyncPeer('peerB');
 peerA.addItem('docA', 100);
 peerB.addItem('docB', 105);
 peerA.syncWith(peerB);
-// both peers now read ['docA', 'docB']
+// both peers now read the set {docA, docB} (array order may differ)
 ```
 
 `SyncPeer` state exchange is validated and deep-copied; while a peer is
 disconnected, `syncWith` queues state for `reconnectAndFlush()` instead of
-merging across the partition.
+merging across the partition. `SyncPeer` timestamps and counter amounts
+must be non-negative integers, and elements must be primitives (string,
+finite number, boolean, or null).
 
 ## Guarantees & limitations
 
@@ -105,10 +112,13 @@ merging across the partition.
   across threads. The WebSocket transport is single-event-loop asyncio.
 - **Characters:** one Unicode code point per insert (no grapheme-cluster
   handling); positions are validated against the visible length.
-- **Cost:** appends/prepends are near-O(1) amortized; middle inserts and
-  text reconstruction scan the sequence. The causal buffer's seen-op set
+- **Cost:** appends are amortized O(1); prepends and middle inserts shift
+  the underlying list (C-speed memmove) and scan to locate position, and
+  text reconstruction scans the sequence. The causal buffer's seen-op set
   and the engine's applied-op set grow with delivered ops by design
-  (duplicate suppression) — bound them at your application layer if needed.
+  (duplicate suppression); there is no public pruning API yet, so
+  watermark-based dedup pruning remains future work for long-lived
+  deployments.
 
 ## Architecture decisions
 
@@ -119,6 +129,6 @@ merging across the partition.
 
 ## Governance
 
-- Work Breakdown Structure: [docs/WBS.md](docs/WBS.md) (PMBOK / IEEE)
+- Work Breakdown Structure: [docs/WBS.md](docs/WBS.md) (PMBOK/IEEE-style)
 - Maintainer: dev-terminalzero (solo project)
-- Project lead: IT Project Manager (earljohn-spec)
+- Project lead: IT Project Manager (Earl John Plaza)
